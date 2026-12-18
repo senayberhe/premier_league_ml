@@ -1,7 +1,7 @@
 [project]
 name = "premier-league-ml"
 version = "0.1.0"
-description = "Add your description here"
+description = "Educational Premier League title forecasting (Elo, Poisson goal models, Monte Carlo) and a Manchester United season analysis"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
