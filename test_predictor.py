@@ -93,3 +93,17 @@ def test_simulation_probabilities_sum_to_one_with_remaining_matches():
     assert len(title) == 20
     assert np.isclose(title.title_probability.sum(), 1.0)
     assert (title.expected_final_points >= title.current_points).all()
+
+
+def test_default_as_of_is_yesterday():
+    from datetime import date
+    from premier_league_predictor import default_as_of
+    assert default_as_of(date(2026, 12, 18)) == "2026-12-17"
+    # Crosses month and year boundaries correctly.
+    assert default_as_of(date(2027, 1, 1)) == "2026-12-31"
+
+
+def test_cli_uses_yesterday_when_as_of_is_left_out():
+    from premier_league_predictor import build_parser, default_as_of
+    assert build_parser().parse_args([]).as_of == default_as_of()
+    assert build_parser().parse_args(["--as-of", "2026-10-01"]).as_of == "2026-10-01"

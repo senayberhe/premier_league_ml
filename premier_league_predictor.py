@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 from collections import defaultdict
 from dataclasses import dataclass, field
+from datetime import date, timedelta
 from pathlib import Path
 import warnings
 
@@ -404,17 +405,27 @@ def run(as_of: str, simulations: int, first_season: int, current_season: int,
     return summary
 
 
-def main():
+def default_as_of(today: date | None = None) -> str:
+    """Yesterday's date: the last day whose results should all be final."""
+    today = today or date.today()
+    return (today - timedelta(days=1)).isoformat()
+
+
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--as-of", default="2026-11-18",
-                        help="End-of-day YYYY-MM-DD cutoff (default: 2026-11-18)")
+    parser.add_argument("--as-of", default=default_as_of(),
+                        help="End-of-day YYYY-MM-DD cutoff (default: yesterday, %(default)s)")
     parser.add_argument("--simulations", type=int, default=10000)
     parser.add_argument("--first-season", type=int, default=2017,
                         help="First historical season by starting year")
     parser.add_argument("--current-season", type=int, default=2026,
                         help="Current season by starting year (2026 means 2026/27)")
     parser.add_argument("--output", default="champion_probabilities.csv")
-    args = parser.parse_args()
+    return parser
+
+
+def main():
+    args = build_parser().parse_args()
     run(args.as_of, args.simulations, args.first_season, args.current_season, args.output)
 
 

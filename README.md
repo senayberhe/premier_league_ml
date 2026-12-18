@@ -38,7 +38,7 @@ To add a package, use `uv add <name>` (or `uv add --dev <name>` for development 
 uv run python premier_league_predictor.py --as-of YYYY-MM-DD --simulations 10000 --output champion_probabilities.csv
 ```
 
-- Set `--as-of` to **the last fully completed day** (local football date), usually yesterday. Today's mid-day results might not be final yet. Always pass it: if you leave it out, the script falls back to a fixed default date (2026-11-18).
+- `--as-of` is **the last fully completed day** (local football date). It defaults to yesterday, because today's results might not be final yet. Pass a date to forecast from an earlier point in the season.
 - `--first-season 2017` uses 2017/18 through 2025/26 as historical seasons.
 - `--current-season 2026` targets the 2026/27 Premier League.
 - `--simulations 10000` generates 10,000 possible completions of the remaining schedule.
