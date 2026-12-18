@@ -6,16 +6,15 @@ A complete educational project that estimates Premier League championship probab
 
 ## Quick start (Mac, Windows, Linux)
 
+This project uses [uv](https://docs.astral.sh/uv/getting-started/installation/). Packages are listed in `pyproject.toml` and their exact versions are pinned in `uv.lock`.
+
 ```bash
-python -m venv .venv
-# macOS / Linux:
-source .venv/bin/activate
-# Windows PowerShell:
-# .venv\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
-python -m pytest -q
-python synthetic_demo.py
+uv sync                        # create .venv and install the exact locked versions
+uv run pytest -q
+uv run python synthetic_demo.py
 ```
+
+For the other commands in this README, either put `uv run` in front of them, or activate the environment first (`source .venv/bin/activate` on macOS / Linux, `.venv\Scripts\Activate.ps1` on Windows PowerShell).
 
 The offline demo verifies the entire pipeline without any internet, using 20 fictional teams and a complete 380-match fixture list. Its champion probabilities **are not** real Premier League title predictions.
 
