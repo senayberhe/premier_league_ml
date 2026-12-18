@@ -14,6 +14,10 @@ FERGUSON_ERA = "Ferguson (through 2012-13)"
 AFTER_ERA = "After Ferguson"
 REQUIRED_COLUMNS = ["season", "finish", "played", "wins", "draws", "losses",
                     "goals_for", "goals_against", "points"]
+COUNT_COLUMNS = REQUIRED_COLUMNS[1:]
+# The Premier League had 22 clubs (42 games) up to 1994-95, then 20 clubs (38 games).
+LAST_22_CLUB_SEASON = 1994
+SEASON_PATTERN = r"\d{4}-\d{2}"  # e.g. 1999-00
 
 
 def validate_seasons(seasons: pd.DataFrame) -> None:
@@ -23,18 +27,43 @@ def validate_seasons(seasons: pd.DataFrame) -> None:
         raise ValueError(f"Season data is missing columns: {missing}")
     if seasons[REQUIRED_COLUMNS].isna().any().any():
         raise ValueError("Season data has empty values.")
-    if seasons["season"].duplicated().any():
+    not_whole = [col for col in COUNT_COLUMNS
+                 if not pd.api.types.is_integer_dtype(seasons[col])]
+    if not_whole:
+        raise ValueError(f"These columns must hold whole numbers: {not_whole}")
+    if (seasons[COUNT_COLUMNS] < 0).any().any():
+        raise ValueError("Season data has negative numbers.")
+
+    labels = seasons["season"].astype(str)
+    bad_labels = labels[~labels.str.fullmatch(SEASON_PATTERN)]
+    if not bad_labels.empty:
+        raise ValueError(f"Season labels must look like 1999-00, got: {bad_labels.tolist()}")
+    start = labels.str[:4].astype(int)
+    end = labels.str[5:].astype(int)
+    wrong_end = labels[end != (start + 1) % 100]
+    if not wrong_end.empty:
+        raise ValueError(f"Season label years don't follow on: {wrong_end.tolist()}")
+    if labels.duplicated().any():
         raise ValueError("Season data has duplicate seasons.")
-    bad_games = seasons.loc[
-        seasons["wins"] + seasons["draws"] + seasons["losses"] != seasons["played"], "season"]
+    gaps = start.sort_values().diff().dropna()
+    if not gaps.eq(1).all():
+        raise ValueError("Season data has missing seasons in between.")
+
+    expected_played = start.map(lambda year: 42 if year <= LAST_22_CLUB_SEASON else 38)
+    wrong_played = labels[seasons["played"] != expected_played]
+    if not wrong_played.empty:
+        raise ValueError(f"Games played doesn't match league size in: {wrong_played.tolist()}")
+    bad_games = labels[
+        seasons["wins"] + seasons["draws"] + seasons["losses"] != seasons["played"]]
     if not bad_games.empty:
         raise ValueError(f"Wins + draws + losses != played in: {bad_games.tolist()}")
-    bad_points = seasons.loc[
-        3 * seasons["wins"] + seasons["draws"] != seasons["points"], "season"]
+    bad_points = labels[3 * seasons["wins"] + seasons["draws"] != seasons["points"]]
     if not bad_points.empty:
         raise ValueError(f"3 x wins + draws != points in: {bad_points.tolist()}")
-    if not seasons["finish"].between(1, 22).all():
-        raise ValueError("League finish must be between 1 and 22.")
+    league_size = start.map(lambda year: 22 if year <= LAST_22_CLUB_SEASON else 20)
+    bad_finish = labels[(seasons["finish"] < 1) | (seasons["finish"] > league_size)]
+    if not bad_finish.empty:
+        raise ValueError(f"League finish outside the table in: {bad_finish.tolist()}")
 
 
 def load_seasons(path: Path = DATA) -> pd.DataFrame:

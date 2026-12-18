@@ -85,6 +85,37 @@ def _impossible_finish(df):
     df.loc[0, "finish"] = 0
 
 
+def _finish_below_20_club_table(df):
+    # 2025-26 had 20 clubs, so 21st place cannot exist.
+    df.loc[df["season"] == "2025-26", "finish"] = 21
+
+
+def _results_dont_add_up(df):
+    df.loc[0, "losses"] += 1
+
+
+def _negative_goals(df):
+    df.loc[0, "goals_for"] = -1
+
+
+def _decimal_goals(df):
+    df["goals_for"] = df["goals_for"].astype(float)
+    df.loc[0, "goals_for"] = 67.5
+
+
+def _long_season_label(df):
+    df.loc[df["season"] == "1999-00", "season"] = "1999-2000"
+
+
+def _season_years_dont_follow(df):
+    df.loc[df["season"] == "1999-00", "season"] = "1999-01"
+
+
+def _missing_middle_season(df):
+    # Returns a new table instead of changing df in place.
+    return df[df["season"] != "2005-06"]
+
+
 @pytest.mark.parametrize("corrupt, message", [
     (_wrong_points, "points"),
     (_wrong_played, "played"),
@@ -92,10 +123,19 @@ def _impossible_finish(df):
     (_duplicate_season, "duplicate"),
     (_empty_value, "empty"),
     (_impossible_finish, "finish"),
+    (_finish_below_20_club_table, "finish"),
+    (_results_dont_add_up, "Wins"),
+    (_negative_goals, "negative"),
+    (_decimal_goals, "whole numbers"),
+    (_long_season_label, "look like"),
+    (_season_years_dont_follow, "follow on"),
+    (_missing_middle_season, "missing seasons"),
 ])
 def test_bad_data_is_rejected(tmp_path, corrupt, message):
     frame = pd.read_csv(DATA)
-    corrupt(frame)
+    changed = corrupt(frame)
+    if changed is not None:
+        frame = changed
     with pytest.raises(ValueError, match=message):
         load_seasons(write_csv(tmp_path, frame))
 
