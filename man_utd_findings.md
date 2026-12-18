@@ -1,0 +1,72 @@
+# Why Manchester United are losing: a Premier League data review
+
+## Scope
+
+This first pass uses final league tables from 1992-93 through 2025-26 (34 completed seasons). It compares Ferguson's final 21 Premier League seasons, ending in 2012-13, with the 13 completed seasons after him. The three opening seasons had 42 matches; all later seasons had 38. Era comparisons therefore use points per match and the equivalent points over 38 matches, rather than raw points alone.
+
+The current 2026-27 season is shown separately as an in-progress snapshot: the available table had United on 11 points from 15 matches (2 wins, 5 draws, 8 losses), in 19th place. That short sample is not mixed into full-season averages.
+
+## What the numbers say
+
+| Measure | Ferguson era, 1992-93 to 2012-13 | After Ferguson, 2013-14 to 2025-26 |
+| --- | ---: | ---: |
+| Completed seasons | 21 | 13 |
+| Premier League titles | 13 | 0 |
+| Top-four finishes | 21 | 6 |
+| Average finish | 1.52 | 5.38 |
+| Points per match | 2.163 | 1.745 |
+| Points per 38 matches | 82.2 | 66.3 |
+| Goals scored per match | 2.009 | 1.591 |
+| Goals conceded per match | 0.868 | 1.150 |
+
+The post-Ferguson points rate is about 19% lower. Scoring fell about 21% per match while goals conceded rose about 33%. That is a two-sided performance decline, not just a change in league position or an unlucky title race.
+
+The clearest break is immediate: United went from 89 points and first place in 2012-13 to 64 points and seventh in 2013-14. The 25-point fall equals 0.66 points per match. The club later produced strong seasons—81 points and second in 2017-18, 74 points and second in 2020-21, 75 points and third in 2022-23, then 71 points and third in 2025-26—but did not sustain that level into a title challenge. This rebound-and-drop pattern points to volatility as well as a lower average.
+
+The recent extremes make the volatility plain. In 2024-25 United finished 15th with 42 points and 18 defeats, the club's most Premier League losses in a season. In 2025-26 they recovered to third with 71 points. In the 2026-27 snapshot, they had only 11 points from 15 matches. One good season can lift the average, but it does not yet show a stable return to the old standard.
+
+## What may explain it
+
+### 1. The club lost a durable football operating model
+
+The results break sharply at the Ferguson handover, and the next 13 seasons contain repeated peaks and troughs rather than a continuous title-level run. The club has also changed its senior football leadership and head coaches repeatedly. Its 2025 annual filing described new appointments for the CEO, football director, and head coach; a later filing recorded another head-coach departure and an interim appointment during 2025-26. This supports a continuity problem as a serious hypothesis: recruitment, coaching, and squad construction may not have followed one stable plan. The season table alone cannot prove that was the cause.
+
+### 2. Recruitment spending has not reliably become team performance
+
+United have continued to invest in the first-team squad. The 2025 annual filing reported £196.4m in player-registration amortization and £537.3m in unamortized registration value. Those accounting measures are not the same as transfer spend or net spend, and they do not tell us which signings succeeded. They do show why “we simply did not spend” is too simple. The key question is whether the club bought the right profiles, at the right time, and kept enough of a coherent core together.
+
+### 3. Both attack and defence lost ground
+
+Across the two eras, goals scored per match fell from 2.01 to 1.59, and goals conceded rose from 0.87 to 1.15. In 2024-25, the attack scored only 44 goals in 38 matches; in 2023-24 United conceded 58. Those outcomes are consistent with problems in chance creation, finishing, defensive structure, and availability, but goals alone cannot separate those mechanisms. We need shots, expected goals, field position, pressing, and player availability to say which mattered most.
+
+### 4. The league's bar rose, but that is not the whole explanation
+
+Competition from other clubs affects finishing position, so rank by itself can exaggerate or soften a decline. Points per match and goal rates help correct for different season lengths and show that United's own output fell too. A proper next step is to compare United against title contenders and the rest of the league season by season, to estimate how much of the gap came from United weakening and how much came from rivals improving.
+
+### 5. Ownership and finances are context, not a proven single cause
+
+The 2005 leveraged takeover and later changes in football control are part of the club's institutional history. But blaming ownership alone would go beyond this performance dataset. To test that claim, we need year-by-year debt and interest, football operating investment, wage spending, transfer spending and sales, and comparable data for rival clubs. The available evidence shows a governance context and substantial squad accounting costs; it does not establish a one-variable explanation.
+
+## Working conclusion
+
+The data supports this answer: United are losing because the club has been much less consistent at converting resources into a balanced, high-performing side. The post-2013 issue is not a single continuous collapse—there have been top-two and top-three seasons—but the club has not held that level. Lower scoring, more goals conceded, repeated swings in results, and several weak seasons are all visible. Leadership and recruitment continuity are plausible root causes, but the league table is evidence of the problem, not proof of the mechanism.
+
+## What to add for a deeper causal analysis
+
+1. Match-level goals, shots, shots on target, home/away splits, and opponent strength from 1992 onward.
+2. Expected goals and possession/pressing measures where consistent data exists (coverage is much shorter than the results record).
+3. Transfer fees, sales, wages, contract length, age, minutes played, and player contribution; compare United with City, Liverpool, Arsenal, and Chelsea.
+4. Injury/availability records and squad continuity by season.
+5. Manager tenure and points per match before/after each appointment, with opponent and squad-strength controls.
+
+That analysis can distinguish a recruitment problem from tactical fit, injuries, weak chance creation, poor defence, or a rising competitive bar. The current script and chart are a reproducible baseline for that next stage.
+
+## Data and sources
+
+- Season rows in `data/man_utd_premier_league_seasons.csv` were transcribed from the [Manchester United season-by-season league archive](https://www.unitedhistory.co.uk/manchester-united-season-stats.html). The archive covers all listed seasons through 2025-26.
+- Earlier tables can be cross-checked against the [Premier League handbook tables](https://resources.premierleague.pulselive.com/premierleague/document/2025/07/24/99839920-d274-42aa-a2ac-e5612b4f6c61/PL_Handbook_25-26_Digital_24.07.pdf).
+- The Premier League confirms the 2024-25 15th-place finish and 42 points in its [season review](https://www.premierleague.com/en/news/4322001), and United's 2025-26 3rd-place finish and 71 points in its [2025-26 standings](https://www.premierleague.com/en/news/4491977/form-guide-and-upcoming-fixtures-in-2025-26-title-race-for-arsenal-aston-villa-chelsea-manchester-city).
+- The in-progress 2026-27 snapshot is from [TotalFTBL's season record](https://totalftbl.com/history/teams/manchester-united); the Premier League's [9 December 2026 report](https://www.premierleague.com/en/news/4790031/report) also places United in the bottom two at that point.
+- Leadership and player-registration accounting context comes from United's [2025 SEC annual filing](https://www.sec.gov/Archives/edgar/data/1549107/000110465925091251/manu-20250630x20f.htm) and [December 2025 interim filing](https://www.sec.gov/Archives/edgar/data/1549107/000110465926020486/manu-20251231xex99d1.htm).
+
+Run `python man_utd_analysis.py` to print the era/season summaries and regenerate `man_utd_trends.png`.

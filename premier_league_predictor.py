@@ -1,0 +1,422 @@
+"""Premier League title forecasting: historical match -> Poisson goals -> season simulation.
+
+Run with internet access:
+    python premier_league_predictor.py --as-of 2026-11-18 --simulations 10000
+
+Data: football-data.co.uk (historical) and open-matchday (current results/fixtures).
+Educational model, not a betting recommendation. Date is an end-of-day cutoff.
+"""
+from __future__ import annotations
+
+import argparse
+from collections import defaultdict
+from dataclasses import dataclass, field
+from pathlib import Path
+import warnings
+
+import numpy as np
+import pandas as pd
+from scipy.stats import skellam
+from sklearn.linear_model import PoissonRegressor
+from sklearn.metrics import accuracy_score, log_loss, mean_absolute_error
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+
+BASE_HISTORY = "https://www.football-data.co.uk/mmz4281"
+BASE_CURRENT = "https://raw.githubusercontent.com/oladeeayo/open-matchday/master/data/ENG_1_premier-league"
+FEATURES = [
+    "elo_difference", "home_elo", "away_elo",
+    "home_form_ppg", "away_form_ppg",
+    "home_form_gf", "home_form_ga", "away_form_gf", "away_form_ga",
+]
+TEAM_ALIASES = {
+    "Man United": "Man Utd", "Manchester United": "Man Utd",
+    "Manchester City": "Man City", "Tottenham": "Spurs",
+    "Tottenham Hotspur": "Spurs", "Nott'm Forest": "Nott'm Forest",
+    "Nottingham Forest": "Nott'm Forest", "Nottm Forest": "Nott'm Forest",
+    "Coventry City": "Coventry", "Hull City": "Hull", "Ipswich Town": "Ipswich",
+    "Brighton & Hove Albion": "Brighton", "Newcastle United": "Newcastle",
+    "West Ham United": "West Ham", "Wolverhampton Wanderers": "Wolves",
+    "Leeds United": "Leeds", "Leicester City": "Leicester",
+    "Norwich City": "Norwich", "Sheffield United": "Sheffield United",
+    "West Bromwich Albion": "West Brom", "Cardiff City": "Cardiff",
+}
+
+
+def clean_name(name: str) -> str:
+    text = str(name).strip()
+    return TEAM_ALIASES.get(text, text)
+
+
+def season_code(start_year: int) -> str:
+    return f"{start_year % 100:02d}{(start_year + 1) % 100:02d}"
+
+
+def download_data(first_season: int, current_season: int):
+    """Download match data (internet needed). Times are not used to avoid guesswork."""
+    historical = []
+    for yr in range(first_season, current_season):
+        url = f"{BASE_HISTORY}/{season_code(yr)}/E0.csv"
+        try:
+            raw = pd.read_csv(url, low_memory=False)
+        except Exception as exc:
+            raise RuntimeError(f"Could not download historical season {yr}: {url}") from exc
+        required = {"Date", "HomeTeam", "AwayTeam", "FTHG", "FTAG"}
+        if not required.issubset(raw.columns):
+            raise ValueError(f"Missing fields in {url}: {required - set(raw.columns)}")
+        data = raw[["Date", "HomeTeam", "AwayTeam", "FTHG", "FTAG"]].copy()
+        data.columns = ["date", "home", "away", "hg", "ag"]
+        data["date"] = pd.to_datetime(data["date"], format="mixed", dayfirst=True, errors="coerce")
+        data["season"] = yr
+        historical.append(data)
+
+    current_url = f"{BASE_CURRENT}/results_{season_code(current_season)}.csv"
+    fixture_url = f"{BASE_CURRENT}/fixtures_{season_code(current_season)}.csv"
+    try:
+        played = pd.read_csv(current_url)
+        fixtures = pd.read_csv(fixture_url)
+    except Exception as exc:
+        raise RuntimeError(f"Could not download current data: {current_url}, {fixture_url}") from exc
+    required_current = {"date", "home", "away", "ft_home", "ft_away"}
+    required_fixture = {"date", "home", "away"}
+    if not required_current.issubset(played.columns):
+        raise ValueError(f"Missing current-result fields: {required_current - set(played.columns)}")
+    if not required_fixture.issubset(fixtures.columns):
+        raise ValueError(f"Missing fixture fields: {required_fixture - set(fixtures.columns)}")
+
+    current = played[["date", "home", "away", "ft_home", "ft_away"]].copy()
+    current.columns = ["date", "home", "away", "hg", "ag"]
+    current["date"] = pd.to_datetime(current["date"], errors="coerce")
+    current["season"] = current_season
+    fixtures = fixtures[["date", "home", "away"]].copy()
+    fixtures["date"] = pd.to_datetime(fixtures["date"], errors="coerce")
+
+    all_results = pd.concat([*historical, current], ignore_index=True)
+    for name in ("home", "away"):
+        all_results[name] = all_results[name].map(clean_name)
+        fixtures[name] = fixtures[name].map(clean_name)
+    all_results["hg"] = pd.to_numeric(all_results["hg"], errors="coerce")
+    all_results["ag"] = pd.to_numeric(all_results["ag"], errors="coerce")
+    all_results = all_results.dropna(subset=["date", "home", "away", "hg", "ag"])
+    all_results[["hg", "ag"]] = all_results[["hg", "ag"]].astype(int)
+    all_results = all_results.sort_values(["season", "date", "home", "away"]).reset_index(drop=True)
+    fixtures = fixtures.dropna(subset=["date", "home", "away"])
+    return all_results, fixtures
+
+
+@dataclass
+class TeamHistory:
+    points: list[float] = field(default_factory=list)
+    goals_for: list[float] = field(default_factory=list)
+    goals_against: list[float] = field(default_factory=list)
+
+    def add(self, pts: int, scored: int, conceded: int):
+        self.points.append(float(pts))
+        self.goals_for.append(float(scored))
+        self.goals_against.append(float(conceded))
+        self.points = self.points[-5:]
+        self.goals_for = self.goals_for[-5:]
+        self.goals_against = self.goals_against[-5:]
+
+    @staticmethod
+    def shrunken_mean(x: list[float], prior: float, weight: int = 4) -> float:
+        # Prior prevents overreacting after only one or two games.
+        return (sum(x) + prior * weight) / (len(x) + weight)
+
+    def stats(self) -> tuple[float, float, float]:
+        return (
+            self.shrunken_mean(self.points, 1.35),
+            self.shrunken_mean(self.goals_for, 1.40),
+            self.shrunken_mean(self.goals_against, 1.40),
+        )
+
+
+class LiveRatings:
+    """Elo + last-five-match form; features are computed BEFORE a match is played."""
+
+    def __init__(self):
+        self.elo = defaultdict(lambda: 1500.0)
+        self.form = defaultdict(TeamHistory)
+        self.season: int | None = None
+
+    def start_season(self, season: int):
+        if self.season is not None and season != self.season:
+            for team in list(self.elo):
+                # Regress to the league mean to account for changing squads.
+                self.elo[team] = 1500 + 0.75 * (self.elo[team] - 1500)
+            self.form = defaultdict(TeamHistory)
+        self.season = season
+
+    def features(self, home: str, away: str) -> dict[str, float]:
+        hppg, hgf, hga = self.form[home].stats()
+        appg, agf, aga = self.form[away].stats()
+        helo, aelo = self.elo[home], self.elo[away]
+        return {
+            "elo_difference": (helo - aelo) / 400,
+            "home_elo": (helo - 1500) / 400,
+            "away_elo": (aelo - 1500) / 400,
+            "home_form_ppg": hppg,
+            "away_form_ppg": appg,
+            "home_form_gf": hgf,
+            "home_form_ga": hga,
+            "away_form_gf": agf,
+            "away_form_ga": aga,
+        }
+
+    def record(self, home: str, away: str, hg: int, ag: int):
+        win_value = 1.0 if hg > ag else (0.5 if hg == ag else 0.0)
+        expectation = 1.0 / (1.0 + 10 ** ((self.elo[away] - self.elo[home] - 65) / 400))
+        delta = 24 * (win_value - expectation)
+        self.elo[home] += delta
+        self.elo[away] -= delta
+        hpts = 3 if hg > ag else (1 if hg == ag else 0)
+        apts = 3 if ag > hg else (1 if hg == ag else 0)
+        self.form[home].add(hpts, hg, ag)
+        self.form[away].add(apts, ag, hg)
+
+
+def build_features(results: pd.DataFrame):
+    """Process dates in order. All same-day fixtures see only earlier-day information."""
+    state = LiveRatings()
+    rows = []
+    ordered = results.sort_values(["season", "date", "home", "away"])
+    for (season, date), game_day in ordered.groupby(["season", "date"], sort=True):
+        state.start_season(int(season))
+        for row in game_day.itertuples(index=False):
+            x = state.features(row.home, row.away)
+            rows.append({"season": int(season), "date": date,
+                         "home": row.home, "away": row.away,
+                         "hg": int(row.hg), "ag": int(row.ag), **x})
+        # Only after all pre-match features for this date have been saved.
+        for row in game_day.itertuples(index=False):
+            state.record(row.home, row.away, int(row.hg), int(row.ag))
+    return pd.DataFrame(rows), state
+
+
+def model_pair(alpha=0.2):
+    return (
+        make_pipeline(StandardScaler(), PoissonRegressor(alpha=alpha, max_iter=400)),
+        make_pipeline(StandardScaler(), PoissonRegressor(alpha=alpha, max_iter=400)),
+    )
+
+
+def fit_goal_models(training: pd.DataFrame):
+    if len(training) < 200:
+        raise ValueError("At least 200 historical matches recommended for training.")
+    h_model, a_model = model_pair()
+    h_model.fit(training[FEATURES], training["hg"])
+    a_model.fit(training[FEATURES], training["ag"])
+    return h_model, a_model
+
+
+def predict_goals(models, X: pd.DataFrame):
+    # PoissonRegressor produces strictly positive means.
+    h = np.clip(models[0].predict(X[FEATURES]), 0.05, 5.5)
+    a = np.clip(models[1].predict(X[FEATURES]), 0.05, 5.5)
+    return h, a
+
+
+def result_probabilities(lh, la):
+    """Exact 1X2 outcome probabilities given independent Poisson goal counts."""
+    p_home = 1.0 - skellam.cdf(0, lh, la)
+    p_draw = skellam.pmf(0, lh, la)
+    p_away = skellam.cdf(-1, lh, la)
+    p = np.column_stack([p_home, p_draw, p_away])
+    return p / p.sum(axis=1, keepdims=True)
+
+
+def target_labels(data: pd.DataFrame):
+    return np.where(data["hg"] > data["ag"], 0,
+                    np.where(data["hg"] == data["ag"], 1, 2))
+
+
+def validation_report(rows: pd.DataFrame, test_season: int):
+    train = rows.loc[rows.season < test_season]
+    test = rows.loc[rows.season == test_season]
+    if len(test) == 0:
+        raise ValueError(f"No test games in season {test_season}.")
+    models = fit_goal_models(train)
+    lh, la = predict_goals(models, test)
+    p = result_probabilities(lh, la)
+    y = target_labels(test)
+    actual_one_hot = np.eye(3)[y]
+    baseline_h = np.full(len(test), train.hg.mean())
+    baseline_a = np.full(len(test), train.ag.mean())
+    baseline_prob = result_probabilities(baseline_h, baseline_a)
+    baseline_brier = float(np.mean(np.sum((baseline_prob - actual_one_hot) ** 2, axis=1)))
+    print(f"\nOUT-OF-SAMPLE EVALUATION — season {test_season}/{(test_season+1) % 100:02d}")
+    print(f"Matches tested: {len(test)}")
+    print(f"Match-outcome accuracy: {accuracy_score(y, np.argmax(p, axis=1)):.3f}")
+    print(f"Multiclass log loss:   {log_loss(y, p, labels=[0,1,2]):.3f}")
+    print(f"Multiclass Brier:      {np.mean(np.sum((p - actual_one_hot) ** 2, axis=1)):.3f}")
+    print(f"Naive Brier baseline:  {baseline_brier:.3f} (lower is better)")
+    print(f"Home goals MAE:        {mean_absolute_error(test.hg, lh):.3f}")
+    print(f"Away goals MAE:        {mean_absolute_error(test.ag, la):.3f}")
+    print("Note: One season is an illustration; use multi-season rolling backtests for rigor.")
+
+
+def current_standings(current: pd.DataFrame, teams: list[str]):
+    stats = {t: {"points": 0, "gf": 0, "ga": 0, "played": 0} for t in teams}
+    for row in current.itertuples(index=False):
+        h, a, hg, ag = row.home, row.away, int(row.hg), int(row.ag)
+        if h not in stats or a not in stats:
+            raise ValueError(f"Played team not in current fixture schedule: {h}, {a}")
+        stats[h]["points"] += 3 if hg > ag else (1 if hg == ag else 0)
+        stats[a]["points"] += 3 if ag > hg else (1 if hg == ag else 0)
+        stats[h]["gf"] += hg
+        stats[h]["ga"] += ag
+        stats[a]["gf"] += ag
+        stats[a]["ga"] += hg
+        stats[h]["played"] += 1
+        stats[a]["played"] += 1
+    return pd.DataFrame.from_dict(stats, orient="index").loc[teams]
+
+
+def prepare_schedule(results: pd.DataFrame, fixtures: pd.DataFrame,
+                     cutoff: pd.Timestamp, current_season: int):
+    played_all = results.loc[results.season == current_season].copy()
+    # The union permits historical as-of forecasts with the currently available files.
+    schedule = pd.concat([
+        played_all[["date", "home", "away"]], fixtures[["date", "home", "away"]]
+    ], ignore_index=True).sort_values("date")
+    schedule = schedule.drop_duplicates(["home", "away"], keep="first")
+    if len(schedule) != 380:
+        raise ValueError(f"Expected 380 matches in the current schedule, found {len(schedule)}. "
+                         "Check missing fixtures, duplicate clubs, or source updates.")
+    all_teams = sorted(set(schedule.home) | set(schedule.away))
+    if len(all_teams) != 20:
+        raise ValueError(f"Expected 20 teams, found {len(all_teams)}: {all_teams}")
+    counts = pd.concat([schedule.home, schedule.away]).value_counts()
+    if not counts.eq(38).all():
+        raise ValueError("Season schedule is inconsistent: not all teams have 38 fixtures.")
+    if any(schedule.home == schedule.away):
+        raise ValueError("Invalid schedule: a team cannot play itself.")
+    expected_pairs = {(h, a) for h in all_teams for a in all_teams if h != a}
+    actual_pairs = set(zip(schedule.home, schedule.away))
+    if actual_pairs != expected_pairs:
+        raise ValueError("Invalid double round-robin: every ordered home/away team pair "
+                         "must appear exactly once.")
+    played = played_all.loc[played_all.date <= cutoff]
+    future = schedule.loc[schedule.date > cutoff].copy()
+    # A fixture may be listed on a past date despite not having a result yet.
+    missing_results = schedule.loc[
+        (schedule.date <= cutoff) &
+        (~pd.MultiIndex.from_frame(schedule[["home", "away"]]).isin(
+            pd.MultiIndex.from_frame(played[["home", "away"]])))]
+    if not missing_results.empty:
+        warnings.warn(f"{len(missing_results)} fixtures dated before/as-of cutoff lack results; "
+                      "they are kept as unplayed fixtures.")
+        future = pd.concat([future, missing_results], ignore_index=True)
+    future = future.drop_duplicates(["home", "away"]).sort_values("date").reset_index(drop=True)
+    if len(played) + len(future) != 380:
+        raise ValueError("Played plus future fixtures do not sum to 380: verify sources.")
+    return all_teams, played, future
+
+
+def simulate_league(teams: list[str], standings: pd.DataFrame, future: pd.DataFrame,
+                    lambdas_h: np.ndarray, lambdas_a: np.ndarray,
+                    n_sims: int = 10000, seed: int = 42):
+    """Vectorize independent scoreline draws across many simulated seasons."""
+    if n_sims <= 0:
+        raise ValueError("n_sims must be positive")
+    rng = np.random.default_rng(seed)
+    team_to_idx = {name: i for i, name in enumerate(teams)}
+    points = np.tile(standings["points"].to_numpy(dtype=np.int32), (n_sims, 1))
+    gf = np.tile(standings["gf"].to_numpy(dtype=np.int32), (n_sims, 1))
+    ga = np.tile(standings["ga"].to_numpy(dtype=np.int32), (n_sims, 1))
+
+    for k, row in enumerate(future.itertuples(index=False)):
+        i, j = team_to_idx[row.home], team_to_idx[row.away]
+        hg = rng.poisson(lambdas_h[k], size=n_sims)
+        ag = rng.poisson(lambdas_a[k], size=n_sims)
+        draw = hg == ag
+        points[:, i] += 3 * (hg > ag) + draw
+        points[:, j] += 3 * (ag > hg) + draw
+        gf[:, i] += hg
+        ga[:, i] += ag
+        gf[:, j] += ag
+        ga[:, j] += hg
+
+    gd = gf - ga
+    # Premier League tiebreakers used here: points, GD, GF.
+    # Rarer subsequent head-to-head/away-goals/playoff rules are not implemented.
+    # Break an exact three-way numerical tie randomly rather than alphabetically.
+    random_last_key = rng.uniform(size=points.shape)
+    order = np.lexsort((random_last_key, gf, gd, points), axis=1)
+    champion_idx = order[:, -1]
+    title_probability = np.bincount(champion_idx, minlength=len(teams)) / n_sims
+    finish_position = np.empty_like(order)
+    row_idx = np.arange(n_sims)[:, None]
+    finish_position[row_idx, order] = np.arange(len(teams), 0, -1)[None, :]
+    output = pd.DataFrame({
+        "team": teams,
+        "title_probability": title_probability,
+        "expected_final_points": points.mean(axis=0),
+        "p05_points": np.percentile(points, 5, axis=0),
+        "p95_points": np.percentile(points, 95, axis=0),
+        "average_finish": finish_position.mean(axis=0),
+        "current_points": standings.loc[teams, "points"].to_numpy(),
+        "played": standings.loc[teams, "played"].to_numpy(),
+    }).sort_values(["title_probability", "expected_final_points"], ascending=False)
+    return output.reset_index(drop=True)
+
+
+def run(as_of: str, simulations: int, first_season: int, current_season: int,
+        output_path: str | None):
+    cutoff = pd.Timestamp(as_of).normalize()
+    results, fixtures = download_data(first_season, current_season)
+    teams, current_played, future = prepare_schedule(results, fixtures, cutoff, current_season)
+    observed = results.loc[(results.season < current_season) |
+                           ((results.season == current_season) & (results.date <= cutoff))]
+    history, ratings = build_features(observed)
+    test_season = current_season - 1
+    validation_report(history, test_season)
+    models = fit_goal_models(history)
+    standings = current_standings(current_played, teams)
+    fixture_features = pd.DataFrame([
+        {"date": row.date, "home": row.home, "away": row.away,
+         **ratings.features(row.home, row.away)}
+        for row in future.itertuples(index=False)
+    ])
+    if future.empty:
+        # A completed season: output an exact champion instead of predicting with no fixtures.
+        lh, la = np.array([]), np.array([])
+    else:
+        lh, la = predict_goals(models, fixture_features)
+    summary = simulate_league(teams, standings, future, lh, la, n_sims=simulations)
+    print(f"\nCHAMPIONSHIP PROJECTIONS AS OF {cutoff.date()}")
+    print(f"Completed matches: {len(current_played)}, remaining fixtures: {len(future)}")
+    show = summary.copy()
+    show["title_probability"] = (100 * show.title_probability).round(2)
+    print(show[["team", "played", "current_points", "expected_final_points",
+                "title_probability", "average_finish"]].round(2).to_string(index=False))
+    if len(future):
+        probs = result_probabilities(lh, la)
+        print("\nNEXT FIVE UNPLAYED MATCHES (expected goals and outcome probabilities)")
+        for i, row in enumerate(future.head(5).itertuples(index=False)):
+            print(f"{str(row.date.date())} {row.home} vs {row.away}: "
+                  f"xGoals {lh[i]:.2f}-{la[i]:.2f}; "
+                  f"H {probs[i,0]:.1%}, D {probs[i,1]:.1%}, A {probs[i,2]:.1%}")
+    if output_path:
+        Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+        summary.to_csv(output_path, index=False)
+        print(f"\nSaved CSV to: {output_path}")
+    return summary
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--as-of", default="2026-11-18",
+                        help="End-of-day YYYY-MM-DD cutoff (default: 2026-11-18)")
+    parser.add_argument("--simulations", type=int, default=10000)
+    parser.add_argument("--first-season", type=int, default=2017,
+                        help="First historical season by starting year")
+    parser.add_argument("--current-season", type=int, default=2026,
+                        help="Current season by starting year (2026 means 2026/27)")
+    parser.add_argument("--output", default="champion_probabilities.csv")
+    args = parser.parse_args()
+    run(args.as_of, args.simulations, args.first_season, args.current_season, args.output)
+
+
+if __name__ == "__main__":
+    main()
