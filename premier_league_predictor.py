@@ -314,6 +314,27 @@ def prepare_schedule(results: pd.DataFrame, fixtures: pd.DataFrame,
     return all_teams, played, future
 
 
+# Three clubs are promoted into the Premier League each season.
+MAX_NEW_CLUBS = 3
+
+
+def check_team_history(results: pd.DataFrame, teams: list[str], current_season: int) -> list[str]:
+    """Return current clubs that never appear in earlier seasons of the data.
+
+    Such clubs start at an average Elo. More than MAX_NEW_CLUBS of them usually means a
+    club is spelled differently in the two data sources, so it loses its history.
+    """
+    past = results.loc[results.season < current_season]
+    known = set(past.home) | set(past.away)
+    new_clubs = sorted(team for team in teams if team not in known)
+    if len(new_clubs) > MAX_NEW_CLUBS:
+        warnings.warn(f"{len(new_clubs)} current clubs have no history in the data: {new_clubs}. "
+                      f"Only {MAX_NEW_CLUBS} clubs are promoted each season, so some names "
+                      "are probably spelled differently in the two sources. "
+                      "Add the missing spellings to TEAM_ALIASES.")
+    return new_clubs
+
+
 def simulate_league(teams: list[str], standings: pd.DataFrame, future: pd.DataFrame,
                     lambdas_h: np.ndarray, lambdas_a: np.ndarray,
                     n_sims: int = 10000, seed: int = 42):
@@ -367,6 +388,10 @@ def run(as_of: str, simulations: int, first_season: int, current_season: int,
     cutoff = pd.Timestamp(as_of).normalize()
     results, fixtures = download_data(first_season, current_season)
     teams, current_played, future = prepare_schedule(results, fixtures, cutoff, current_season)
+    new_clubs = check_team_history(results, teams, current_season)
+    if new_clubs:
+        print(f"Clubs with no earlier seasons in the data (start at average Elo): "
+              f"{', '.join(new_clubs)}")
     observed = results.loc[(results.season < current_season) |
                            ((results.season == current_season) & (results.date <= cutoff))]
     history, ratings = build_features(observed)

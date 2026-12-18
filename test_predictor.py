@@ -107,3 +107,61 @@ def test_cli_uses_yesterday_when_as_of_is_left_out():
     from premier_league_predictor import build_parser, default_as_of
     assert build_parser().parse_args([]).as_of == default_as_of()
     assert build_parser().parse_args(["--as-of", "2026-10-01"]).as_of == "2026-10-01"
+
+
+def _synthetic_with_renamed_clubs(n_renamed):
+    """Synthetic league where n clubs are spelled differently this season."""
+    from synthetic_demo import make_data
+    history, played, fixtures = make_data()
+    renames = {f"Club {i:02d}": f"Renamed {i:02d}" for i in range(1, n_renamed + 1)}
+    played = played.replace({"home": renames, "away": renames})
+    fixtures = fixtures.replace({"home": renames, "away": renames})
+    teams = sorted(set(fixtures.home) | set(fixtures.away))
+    return pd.concat([history, played], ignore_index=True), teams
+
+
+def test_team_history_quiet_for_normal_promotion():
+    import warnings
+    from premier_league_predictor import check_team_history
+    results, teams = _synthetic_with_renamed_clubs(3)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # any warning would fail the test
+        new_clubs = check_team_history(results, teams, current_season=2026)
+    assert new_clubs == ["Renamed 01", "Renamed 02", "Renamed 03"]
+
+
+def test_team_history_warns_about_likely_name_mismatch():
+    import pytest
+    from premier_league_predictor import check_team_history
+    results, teams = _synthetic_with_renamed_clubs(4)
+    with pytest.warns(UserWarning, match="TEAM_ALIASES"):
+        new_clubs = check_team_history(results, teams, current_season=2026)
+    assert len(new_clubs) == 4
+
+
+def test_team_history_empty_when_all_clubs_known():
+    from premier_league_predictor import check_team_history
+    results, teams = _synthetic_with_renamed_clubs(0)
+    assert check_team_history(results, teams, current_season=2026) == []
+
+
+def test_run_end_to_end_with_mocked_download(monkeypatch, tmp_path, capsys):
+    """Runs the real-data entry point with the download replaced by synthetic data."""
+    import pytest
+    import premier_league_predictor as plp
+    from synthetic_demo import make_data
+    history, played, fixtures = make_data()
+    renames = {f"Club {i:02d}": f"Renamed {i:02d}" for i in range(1, 5)}
+    played = played.replace({"home": renames, "away": renames})
+    fixtures = fixtures.replace({"home": renames, "away": renames})
+    results = pd.concat([history, played], ignore_index=True)
+    monkeypatch.setattr(plp, "download_data", lambda first, current: (results, fixtures))
+
+    output = tmp_path / "forecast.csv"
+    with pytest.warns(UserWarning, match="TEAM_ALIASES"):
+        summary = plp.run(str(played.date.max().date()), 200, 2022, 2026, str(output))
+
+    printed = capsys.readouterr().out
+    assert "no earlier seasons in the data" in printed
+    assert np.isclose(summary.title_probability.sum(), 1.0)
+    assert output.exists()

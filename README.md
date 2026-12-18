@@ -45,6 +45,7 @@ uv run python premier_league_predictor.py --as-of YYYY-MM-DD --simulations 10000
 - The program trains a held-out 2025/26 evaluation, then refits the models on all results known by the cutoff.
 - It reports probabilities, average final points, finish position, and five next-fixture 1X2 forecasts; it exports a CSV.
 - A valid, complete 380-fixture schedule with precisely 20 clubs is required. If sources are unavailable or inconsistent, the script stops with an error instead of inventing matches.
+- It lists clubs that have no earlier seasons in the data; they start at an average Elo rating. Normally these are only promoted clubs. If more than 3 are listed, it warns: a club is probably spelled differently in the two sources, so add the missing spelling to `TEAM_ALIASES` in `premier_league_predictor.py`.
 
 ## Guided notebook
 
@@ -83,7 +84,7 @@ All tests run offline in a few seconds.
 - `test_predictor.py` checks the match probabilities, points table, schedule handling, the absence of look-ahead in features, goal-model training, and the season simulation, using synthetic data.
 - `test_man_utd_analysis.py` runs on the real United CSV. It checks loading and the 42-to-38 game scaling, the era split, and that the era figures quoted in `man_utd_findings.md` still match the data. It also checks that broken copies of the CSV are rejected, and that the chart is written.
 
-The real-data forecast downloads files from the internet, so the tests do not cover it.
+The real-data forecast is tested end to end with the download replaced by synthetic data. The download itself, and the live data sources, are not tested.
 
 ## Key terms
 
