@@ -163,5 +163,60 @@ def test_run_end_to_end_with_mocked_download(monkeypatch, tmp_path, capsys):
 
     printed = capsys.readouterr().out
     assert "no earlier seasons in the data" in printed
+    assert "ROLLING BACKTEST — 3 seasons" in printed
     assert np.isclose(summary.title_probability.sum(), 1.0)
     assert output.exists()
+
+
+def _synthetic_features():
+    from synthetic_demo import make_data
+    history, played, _ = make_data()
+    features, _ = build_features(pd.concat([history, played], ignore_index=True))
+    return features  # seasons 2022-2025 complete, 2026 partly played
+
+
+def test_backtest_seasons_for_picks_latest_trainable_seasons():
+    import pytest
+    from premier_league_predictor import backtest_seasons_for
+    rows = pd.DataFrame({"season": [2017, 2018, 2019, 2020, 2021, 2022, 2026]})
+    assert backtest_seasons_for(rows, 2026, 3) == [2020, 2021, 2022]
+    # Asking for more seasons than exist skips the first one, which has no training data.
+    assert backtest_seasons_for(rows, 2026, 20) == [2018, 2019, 2020, 2021, 2022]
+    with pytest.raises(ValueError):
+        backtest_seasons_for(rows, 2026, 0)
+    with pytest.raises(ValueError):
+        backtest_seasons_for(pd.DataFrame({"season": [2025]}), 2026, 5)
+
+
+def test_rolling_backtest_scores_every_season():
+    from premier_league_predictor import rolling_backtest
+    table = rolling_backtest(_synthetic_features(), [2023, 2024, 2025])
+    assert list(table.index) == [2023, 2024, 2025]
+    assert (table["matches"] == 380).all()
+    assert table["accuracy"].between(0, 1).all()
+    # Synthetic clubs differ in strength, so the model should beat the baseline on average.
+    assert table["brier"].mean() < table["baseline_brier"].mean()
+    assert table["brier_skill"].mean() > 0
+
+
+def test_backtest_never_trains_on_test_season_or_later(monkeypatch):
+    import premier_league_predictor as plp
+    trained_up_to = []
+    real_fit = plp.fit_goal_models
+
+    def recording_fit(training):
+        trained_up_to.append(int(training.season.max()))
+        return real_fit(training)
+
+    monkeypatch.setattr(plp, "fit_goal_models", recording_fit)
+    plp.rolling_backtest(_synthetic_features(), [2023, 2024, 2025])
+    assert trained_up_to == [2022, 2023, 2024]
+
+
+def test_backtest_row_matches_single_season_evaluation():
+    from premier_league_predictor import evaluate_season, rolling_backtest
+    features = _synthetic_features()
+    row = rolling_backtest(features, [2025]).loc[2025]
+    single = evaluate_season(features, 2025)
+    assert np.isclose(row["brier"], single["brier"])
+    assert np.isclose(row["log_loss"], single["log_loss"])

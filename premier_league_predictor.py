@@ -231,7 +231,16 @@ def target_labels(data: pd.DataFrame):
                     np.where(data["hg"] == data["ag"], 1, 2))
 
 
-def validation_report(rows: pd.DataFrame, test_season: int):
+def season_label(start_year: int) -> str:
+    return f"{start_year}/{(start_year + 1) % 100:02d}"
+
+
+def evaluate_season(rows: pd.DataFrame, test_season: int) -> dict:
+    """Train on all seasons before test_season, then score predictions for test_season.
+
+    The baseline predicts every match with the training data's average home and away
+    goals, i.e. it knows about home advantage but nothing about the teams.
+    """
     train = rows.loc[rows.season < test_season]
     test = rows.loc[rows.season == test_season]
     if len(test) == 0:
@@ -244,16 +253,63 @@ def validation_report(rows: pd.DataFrame, test_season: int):
     baseline_h = np.full(len(test), train.hg.mean())
     baseline_a = np.full(len(test), train.ag.mean())
     baseline_prob = result_probabilities(baseline_h, baseline_a)
-    baseline_brier = float(np.mean(np.sum((baseline_prob - actual_one_hot) ** 2, axis=1)))
-    print(f"\nOUT-OF-SAMPLE EVALUATION — season {test_season}/{(test_season+1) % 100:02d}")
-    print(f"Matches tested: {len(test)}")
-    print(f"Match-outcome accuracy: {accuracy_score(y, np.argmax(p, axis=1)):.3f}")
-    print(f"Multiclass log loss:   {log_loss(y, p, labels=[0,1,2]):.3f}")
-    print(f"Multiclass Brier:      {np.mean(np.sum((p - actual_one_hot) ** 2, axis=1)):.3f}")
-    print(f"Naive Brier baseline:  {baseline_brier:.3f} (lower is better)")
-    print(f"Home goals MAE:        {mean_absolute_error(test.hg, lh):.3f}")
-    print(f"Away goals MAE:        {mean_absolute_error(test.ag, la):.3f}")
+    return {
+        "season": test_season,
+        "matches": len(test),
+        "accuracy": accuracy_score(y, np.argmax(p, axis=1)),
+        "log_loss": log_loss(y, p, labels=[0, 1, 2]),
+        "baseline_log_loss": log_loss(y, baseline_prob, labels=[0, 1, 2]),
+        "brier": float(np.mean(np.sum((p - actual_one_hot) ** 2, axis=1))),
+        "baseline_brier": float(np.mean(np.sum((baseline_prob - actual_one_hot) ** 2, axis=1))),
+        "home_goals_mae": mean_absolute_error(test.hg, lh),
+        "away_goals_mae": mean_absolute_error(test.ag, la),
+    }
+
+
+def validation_report(rows: pd.DataFrame, test_season: int):
+    score = evaluate_season(rows, test_season)
+    print(f"\nOUT-OF-SAMPLE EVALUATION — season {season_label(test_season)}")
+    print(f"Matches tested: {score['matches']}")
+    print(f"Match-outcome accuracy: {score['accuracy']:.3f}")
+    print(f"Multiclass log loss:   {score['log_loss']:.3f}")
+    print(f"Multiclass Brier:      {score['brier']:.3f}")
+    print(f"Naive Brier baseline:  {score['baseline_brier']:.3f} (lower is better)")
+    print(f"Home goals MAE:        {score['home_goals_mae']:.3f}")
+    print(f"Away goals MAE:        {score['away_goals_mae']:.3f}")
     print("Note: One season is an illustration; use multi-season rolling backtests for rigor.")
+
+
+def backtest_seasons_for(rows: pd.DataFrame, before_season: int, n_seasons: int) -> list[int]:
+    """The last n_seasons seasons before before_season that have earlier seasons to train on."""
+    if n_seasons < 1:
+        raise ValueError("Backtest needs at least one season.")
+    available = sorted(int(s) for s in rows.season.unique() if s < before_season)
+    testable = available[1:]  # the first season has nothing earlier to train on
+    if not testable:
+        raise ValueError("Backtest needs at least two seasons of data.")
+    return testable[-n_seasons:]
+
+
+def rolling_backtest(rows: pd.DataFrame, test_seasons: list[int]) -> pd.DataFrame:
+    """Evaluate each test season with a model trained only on the seasons before it."""
+    table = pd.DataFrame([evaluate_season(rows, s) for s in test_seasons]).set_index("season")
+    # Share of the baseline's error the model removes: above 0 means better than baseline.
+    table["brier_skill"] = 1 - table["brier"] / table["baseline_brier"]
+    return table
+
+
+def backtest_report(rows: pd.DataFrame, test_seasons: list[int]) -> pd.DataFrame:
+    table = rolling_backtest(rows, test_seasons)
+    show = table[["matches", "accuracy", "log_loss", "baseline_log_loss",
+                  "brier", "baseline_brier", "brier_skill"]].copy()
+    show.index = [season_label(s) for s in show.index]
+    show.loc["Average"] = show.mean()
+    show["matches"] = show["matches"].astype(int)
+    print(f"\nROLLING BACKTEST — {len(table)} seasons, each trained only on earlier seasons")
+    print(show.round(3).to_string())
+    beat = int((table["brier"] < table["baseline_brier"]).sum())
+    print(f"Model beat the naive baseline (lower Brier) in {beat} of {len(table)} seasons.")
+    return table
 
 
 def current_standings(current: pd.DataFrame, teams: list[str]):
@@ -384,7 +440,7 @@ def simulate_league(teams: list[str], standings: pd.DataFrame, future: pd.DataFr
 
 
 def run(as_of: str, simulations: int, first_season: int, current_season: int,
-        output_path: str | None):
+        output_path: str | None, backtest_seasons: int = 5):
     cutoff = pd.Timestamp(as_of).normalize()
     results, fixtures = download_data(first_season, current_season)
     teams, current_played, future = prepare_schedule(results, fixtures, cutoff, current_season)
@@ -395,8 +451,7 @@ def run(as_of: str, simulations: int, first_season: int, current_season: int,
     observed = results.loc[(results.season < current_season) |
                            ((results.season == current_season) & (results.date <= cutoff))]
     history, ratings = build_features(observed)
-    test_season = current_season - 1
-    validation_report(history, test_season)
+    backtest_report(history, backtest_seasons_for(history, current_season, backtest_seasons))
     models = fit_goal_models(history)
     standings = current_standings(current_played, teams)
     fixture_features = pd.DataFrame([
@@ -446,12 +501,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--current-season", type=int, default=2026,
                         help="Current season by starting year (2026 means 2026/27)")
     parser.add_argument("--output", default="champion_probabilities.csv")
+    parser.add_argument("--backtest-seasons", type=int, default=5,
+                        help="How many past seasons to backtest the model on (default: 5)")
     return parser
 
 
 def main():
     args = build_parser().parse_args()
-    run(args.as_of, args.simulations, args.first_season, args.current_season, args.output)
+    run(args.as_of, args.simulations, args.first_season, args.current_season, args.output,
+        args.backtest_seasons)
 
 
 if __name__ == "__main__":
