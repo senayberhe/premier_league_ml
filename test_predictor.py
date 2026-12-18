@@ -49,19 +49,19 @@ def test_no_same_day_results_in_features():
 
 
 def test_ml_training_on_synthetic_games():
-    ratings = LiveRatings()
-    data = []
-    rng = np.random.default_rng(12)
-    for _ in range(220):
-        x = ratings.features("A", "B")
-        data.append({**x, "hg": int(rng.poisson(2.0)), "ag": int(rng.poisson(1.0))})
-    from premier_league_predictor import FEATURES
-    frame = pd.DataFrame(data)
-    models = fit_goal_models(frame)
-    lh, la = predict_goals(models, frame.head(2))
-    assert np.all(lh > 0)
-    assert np.all(la > 0)
-    assert np.mean(lh) > np.mean(la)
+    """The goal models must learn that a stronger club scores more and concedes less."""
+    from synthetic_demo import make_data
+    history, played, _ = make_data()
+    features, ratings = build_features(pd.concat([history, played], ignore_index=True))
+    models = fit_goal_models(features)
+    strong, weak = "Club 01", "Club 20"  # best and worst clubs in the synthetic league
+    matches = pd.DataFrame([ratings.features(strong, weak),   # strong club at home
+                            ratings.features(weak, strong)])  # weak club at home
+    lh, la = predict_goals(models, matches)
+    assert np.all(lh > 0) and np.all(la > 0)
+    assert lh[0] > lh[1]  # strong club scores more at home than weak club does
+    assert la[1] > la[0]  # strong club scores more away than weak club does
+    assert lh[0] > la[0]  # strong home club outscores weak visitor
 
 
 def test_complete_schedule_and_cutoff_no_future_result_leakage():
