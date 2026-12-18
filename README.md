@@ -1,8 +1,20 @@
 # Premier League Champion Forecasting — Python & Machine Learning
 
-A complete educational project that estimates Premier League championship probabilities using historical results, time-safe Elo and rolling-form features, two Poisson goal models, and Monte Carlo league simulations.
+A complete educational project that estimates Premier League championship probabilities using historical results, time-safe Elo and rolling-form features, two Poisson goal models, and Monte Carlo league simulations. It also includes a season-by-season analysis of Manchester United's Premier League record.
 
-**Not a forecast backed by live outputs in this package:** `synthetic_demo.py` produces made-up clubs and scores. The real-data entry point downloads current public CSVs when you run it online. The availability and quality of the external feeds can change.
+**This repository contains no real forecasts.** `synthetic_demo.py` uses made-up clubs and scores. The real-data forecast downloads current public CSVs when you run it online, and the availability and quality of those feeds can change.
+
+## What's in this repository
+
+| File | What it is |
+| --- | --- |
+| `premier_league_predictor.py` | The forecasting pipeline: download data, build features, train goal models, simulate the season. |
+| `synthetic_demo.py` | Runs the whole pipeline offline on 20 fictional clubs. |
+| `Premier_League_ML_Lesson.ipynb` | Step-by-step lesson notebook built on the synthetic data. |
+| `man_utd_analysis.py` | Manchester United era comparison and trend chart. |
+| `data/man_utd_premier_league_seasons.csv` | United's league record, 1992-93 to 2025-26. |
+| `man_utd_findings.md` | Write-up of the Manchester United analysis. |
+| `test_predictor.py`, `test_man_utd_analysis.py` | Automated tests (see [Testing](#testing)). |
 
 ## Quick start (Mac, Windows, Linux)
 
@@ -14,17 +26,19 @@ uv run pytest -q
 uv run python synthetic_demo.py
 ```
 
-For the other commands in this README, either put `uv run` in front of them, or activate the environment first (`source .venv/bin/activate` on macOS / Linux, `.venv\Scripts\Activate.ps1` on Windows PowerShell).
+For the other commands in this README, either put `uv run` in front of them as shown, or activate the environment first (`source .venv/bin/activate` on macOS / Linux, `.venv\Scripts\Activate.ps1` on Windows PowerShell).
 
 The offline demo verifies the entire pipeline without any internet, using 20 fictional teams and a complete 380-match fixture list. Its champion probabilities **are not** real Premier League title predictions.
+
+To add a package, use `uv add <name>` (or `uv add --dev <name>` for development tools such as pytest) rather than editing `pyproject.toml` by hand.
 
 ## Real 2026/27 title forecast (requires internet)
 
 ```bash
-python premier_league_predictor.py --as-of 2026-11-17 --simulations 10000 --output champion_probabilities.csv
+uv run python premier_league_predictor.py --as-of YYYY-MM-DD --simulations 10000 --output champion_probabilities.csv
 ```
 
-- Set `--as-of` to **the end of the last fully completed day** (local football date). Today's mid-day results might not be final yet.
+- Set `--as-of` to **the last fully completed day** (local football date), usually yesterday. Today's mid-day results might not be final yet. Always pass it: if you leave it out, the script falls back to a fixed default date (2026-11-18).
 - `--first-season 2017` uses 2017/18 through 2025/26 as historical seasons.
 - `--current-season 2026` targets the 2026/27 Premier League.
 - `--simulations 10000` generates 10,000 possible completions of the remaining schedule.
@@ -34,11 +48,42 @@ python premier_league_predictor.py --as-of 2026-11-17 --simulations 10000 --outp
 
 ## Guided notebook
 
-Open `Premier_League_ML_Lesson.ipynb` in VS Code or Jupyter. It follows: league rules → goal probabilities → leakage-safe features → holdout evaluation → 10,000 simulated seasons → chart → exercises.
+Open `Premier_League_ML_Lesson.ipynb` in VS Code and pick the project's `.venv` as the kernel, or run `uv run jupyter lab`. It follows: league rules → goal probabilities → leakage-safe features → holdout evaluation → 10,000 simulated seasons → chart → exercises. It runs fully offline.
 
 ## Manchester United historical analysis
 
-This repo also includes a Premier League season-by-season analysis of Manchester United from 1992/93 through the latest completed season, with an in-progress 2026/27 snapshot discussed separately. Read [`man_utd_findings.md`](man_utd_findings.md), inspect [`data/man_utd_premier_league_seasons.csv`](data/man_utd_premier_league_seasons.csv), or run `python man_utd_analysis.py` to print the comparison and regenerate `man_utd_trends.png`.
+A season-by-season look at Manchester United in the Premier League, comparing Ferguson's era (through 2012-13) with the seasons since. Read the findings in [`man_utd_findings.md`](man_utd_findings.md), which also discusses the in-progress 2026/27 season separately.
+
+```bash
+uv run python man_utd_analysis.py
+```
+
+This prints the era comparison and the season record, and regenerates `man_utd_trends.png`.
+
+**About the data.** [`data/man_utd_premier_league_seasons.csv`](data/man_utd_premier_league_seasons.csv) holds one row per completed season (finish, games played, wins, draws, losses, goals, points). It was transcribed from the [United season-by-season archive](https://www.unitedhistory.co.uk/manchester-united-season-stats.html) and cross-checked against it on 2026-12-18: all 34 seasons matched.
+
+The script checks the CSV every time it loads and stops with an error that names the bad season if:
+
+- a column or value is missing, a count is negative, or a number isn't whole;
+- a season label isn't in the form `1999-00`, is repeated, or seasons are missing in between;
+- games played don't match the league size (42 games up to 1994-95, 38 after);
+- wins + draws + losses don't equal games played, or 3 × wins + draws doesn't equal points;
+- a finish is outside the table (1–22 up to 1994-95, 1–20 after).
+
+These checks catch typos that don't add up. A wrong number that still adds up can only be caught by comparing with the source again, so re-check new rows when you add a season.
+
+## Testing
+
+```bash
+uv run pytest -q
+```
+
+All tests run offline in a few seconds.
+
+- `test_predictor.py` checks the match probabilities, points table, schedule handling, the absence of look-ahead in features, goal-model training, and the season simulation, using synthetic data.
+- `test_man_utd_analysis.py` runs on the real United CSV. It checks loading and the 42-to-38 game scaling, the era split, and that the era figures quoted in `man_utd_findings.md` still match the data. It also checks that broken copies of the CSV are rejected, and that the chart is written.
+
+The real-data forecast downloads files from the internet, so the tests do not cover it.
 
 ## Key terms
 
@@ -65,8 +110,9 @@ This repo also includes a Premier League season-by-season analysis of Manchester
 
 ## Source references
 
-- Historical results CSVs: https://www.football-data.co.uk/englandm.php and `https://www.football-data.co.uk/mmz4281/2526/E0.csv` (2025/26 example).
-- Current-season results and upcoming fixtures: https://github.com/oladeeayo/open-matchday (2026/27 paths `results_2627.csv` and `fixtures_2627.csv`; consult source terms for reuse).
-- League rules and tiebreakers: https://www.premierleague.com/en/news/58905
+- Historical results CSVs: <https://www.football-data.co.uk/englandm.php> and `https://www.football-data.co.uk/mmz4281/2526/E0.csv` (2025/26 example).
+- Current-season results and upcoming fixtures: <https://github.com/oladeeayo/open-matchday> (2026/27 paths `results_2627.csv` and `fixtures_2627.csv`; consult source terms for reuse).
+- League rules and tiebreakers: <https://www.premierleague.com/en/news/58905>
+- Manchester United season records: <https://www.unitedhistory.co.uk/manchester-united-season-stats.html>
 
-Data copyright remains with its providers. No provider CSVs are redistributed in this ZIP. This project is intended for educational analysis, not gambling advice.
+Data copyright remains with its providers. This repository does not include the football-data.co.uk or open-matchday CSVs; the forecast downloads them when it runs. The only data file included is the Manchester United season table described above. This project is intended for educational analysis, not gambling advice.

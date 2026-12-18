@@ -69,4 +69,4 @@ That analysis can distinguish a recruitment problem from tactical fit, injuries,
 - The in-progress 2026-27 snapshot is from [TotalFTBL's season record](https://totalftbl.com/history/teams/manchester-united); the Premier League's [9 December 2026 report](https://www.premierleague.com/en/news/4790031/report) also places United in the bottom two at that point.
 - Leadership and player-registration accounting context comes from United's [2025 SEC annual filing](https://www.sec.gov/Archives/edgar/data/1549107/000110465925091251/manu-20250630x20f.htm) and [December 2025 interim filing](https://www.sec.gov/Archives/edgar/data/1549107/000110465926020486/manu-20251231xex99d1.htm).
 
-Run `python man_utd_analysis.py` to print the era/season summaries and regenerate `man_utd_trends.png`.
+Run `uv run python man_utd_analysis.py` to print the era/season summaries and regenerate `man_utd_trends.png`. The CSV was cross-checked against the archive above on 2026-12-18 (all 34 seasons matched), and `test_man_utd_analysis.py` checks that the era figures in this write-up still match the data.
