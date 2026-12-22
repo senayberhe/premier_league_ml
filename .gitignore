@@ -17,3 +17,6 @@ champion_probabilities.csv
 
 # Downloaded match data for the Man Utd deep dive (belongs to its providers)
 man_utd/data/cache/
+
+# Optional xG, minutes and transfer inputs built from provider data (belong to their providers)
+man_utd/data/enrichment/

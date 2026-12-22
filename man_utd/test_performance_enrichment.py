@@ -109,3 +109,114 @@ def test_availability_totals_only_reported_values():
 def test_missing_columns_are_named():
     with pytest.raises(ValueError, match="minutes"):
         pe.squad_continuity(appearances().drop(columns="minutes"))
+
+
+# --- Building the inputs from public sources (offline, with small hand-made files) ---
+
+@pytest.mark.parametrize("provider, ours", [
+    ("Manchester United", "Man United"), ("Arsenal FC", "Arsenal"),
+    ("AFC Bournemouth", "Bournemouth"), ("Sunderland AFC", "Sunderland"),
+    ("Wolverhampton Wanderers", "Wolves"), (" Chelsea ", "Chelsea"),
+])
+def test_club_names_map_to_the_match_data(provider, ours):
+    assert pe.club_name(provider) == ours
+
+
+def season_matches():
+    return pd.DataFrame({"season": [2024, 2024], "home": ["Man United", "Arsenal"],
+                         "away": ["Arsenal", "Man United"]})
+
+
+def test_unknown_clubs_are_named_in_the_error():
+    frame = pd.DataFrame({"season": [2024, 2023], "team": ["Man United", "Man United"]})
+    with pytest.raises(ValueError, match=r"Man United \(2023-24\)"):
+        pe.check_clubs(frame, season_matches(), "xG")
+    pe.check_clubs(frame.iloc[:1], season_matches(), "xG")  # a club that played is fine
+
+
+def fixtures():
+    return pd.DataFrame({"season": [2024, 2024], "fixture_id": [1, 2],
+                         "date": ["2024-08-16", "2024-08-24"],
+                         "home": ["Manchester United", "Arsenal FC"],
+                         "away": ["Arsenal FC", "Manchester United"],
+                         "home_xg": [1.0, 2.0], "away_xg": [0.5, 0.7],
+                         "home_published_xg": [1.1, np.nan], "away_published_xg": [0.6, np.nan]})
+
+
+def test_xg_rows_give_each_club_its_own_view():
+    xg = pe.xg_from_fixtures(fixtures())
+    assert len(xg) == 4
+    united_home = xg[(xg.team == "Man United") & (xg.match_date == "2024-08-16")].iloc[0]
+    assert (united_home.xg_for, united_home.xg_against) == (1.1, 0.6)  # published xG first
+    united_away = xg[(xg.team == "Man United") & (xg.match_date == "2024-08-24")].iloc[0]
+    assert (united_away.xg_for, united_away.xg_against) == (0.7, 2.0)  # falls back to shot sum
+    assert pe.summarize_xg(xg).matches.tolist() == [2, 2]  # the output fits the xG schema
+
+
+def test_minutes_are_summed_per_player_and_club():
+    appearances = pd.DataFrame({"season": [2024] * 3, "fixture_id": [1, 2, 1],
+                                "side": ["h", "a", "a"], "player_id": [7, 7, 9],
+                                "player": ["Same Name", "Same Name", "Same Name"],
+                                "minutes": [90, 60, 90]})
+    minutes = pe.minutes_from_appearances(appearances, fixtures()).set_index(["team", "player"])
+    assert minutes.loc[("Man United", "Same Name #7"), "minutes"] == 150
+    assert minutes.loc[("Arsenal", "Same Name #9"), "minutes"] == 90  # same name, kept apart
+
+
+def test_appearances_for_unknown_fixtures_are_an_error():
+    appearances = pd.DataFrame({"season": [2024], "fixture_id": [99], "side": ["h"],
+                                "player_id": [7], "player": ["A"], "minutes": [90]})
+    with pytest.raises(ValueError, match="not in the fixtures"):
+        pe.minutes_from_appearances(appearances, fixtures())
+
+
+def test_transfer_conversion_drops_loans_and_keeps_free_transfers():
+    raw = pd.DataFrame({
+        "year": [2019] * 6, "club_name": ["Manchester United"] * 6,
+        "player_name": list("ABCDEF"), "transfer_movement": ["in", "in", "in", "out", "in", "out"],
+        "transfer_period": ["Summer"] * 6,
+        "fee": ["€87.00m", "free transfer", "loan transfer", "Loan fee:€3.00m",
+                "End of loanMay 31, 2020", "?"],
+        "fee_cleaned": [87.0, 0.0, np.nan, 3.0, np.nan, np.nan]})
+    transfers = pe.transfers_from_ewenme(raw)
+    assert transfers.player.tolist() == ["A", "B", "F"]
+    assert transfers.fee_eur_m.tolist()[:2] == [87.0, 0.0] and np.isnan(transfers.fee_eur_m[2])
+    assert set(transfers.team) == {"Man United"}
+
+
+def test_build_inputs_reports_an_unreachable_source_instead_of_failing(monkeypatch, tmp_path):
+    def offline(*args, **kwargs):
+        raise RuntimeError("no connection")
+    monkeypatch.setattr(pe.ma, "_read_cached", offline)
+    status = pe.build_inputs(tmp_path, matches=season_matches())
+    assert "could not download" in status["xg_team_matches.csv"]
+    assert "could not download" in status["transfers.csv"]
+    assert "no free source" in status["injuries.csv"]
+    assert not any(tmp_path.glob("*.csv"))  # nothing half-built is left behind
+
+
+def test_build_inputs_writes_checked_files(monkeypatch, tmp_path):
+    monkeypatch.setattr(pe, "XG_SEASONS", range(2024, 2025))
+    full = fixtures()
+    appearances = pd.DataFrame({"season": [2024], "fixture_id": [1], "side": ["h"],
+                                "player_id": [7], "player": ["A"], "minutes": [90]})
+    raw_transfers = pd.DataFrame({"year": [2024], "club_name": ["Arsenal FC"],
+                                  "player_name": ["B"], "transfer_movement": ["in"],
+                                  "transfer_period": ["Summer"], "fee": ["€10.00m"],
+                                  "fee_cleaned": [10.0]})
+
+    def fake_read(url, path, refresh, encoding="latin-1"):
+        if "fixtures" in url:
+            return full
+        return appearances if "appearances" in url else raw_transfers
+    monkeypatch.setattr(pe.ma, "_read_cached", fake_read)
+    # Two fixtures are not a full season, so the 380-match check must stop the xG build.
+    with pytest.raises(ValueError, match="380"):
+        pe.build_inputs(tmp_path, matches=season_matches())
+    monkeypatch.setattr(pe, "check_xg_against_matches", lambda xg, matches: None)
+    status = pe.build_inputs(tmp_path, matches=season_matches())
+    assert status["xg_team_matches.csv"].startswith("built")
+    assert len(pd.read_csv(tmp_path / "xg_team_matches.csv")) == 4
+    assert pd.read_csv(tmp_path / "transfers.csv").team.tolist() == ["Arsenal"]
+    again = pe.build_inputs(tmp_path, matches=season_matches())  # nothing missing now
+    assert again["xg_team_matches.csv"] == again["transfers.csv"] == "present (existing file kept)"

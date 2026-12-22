@@ -86,7 +86,7 @@ def _download(url: str) -> bytes:
         raise RuntimeError(f"Could not download {url}") from exc
 
 
-def _read_cached(url: str, path: Path, refresh: bool) -> pd.DataFrame:
+def _read_cached(url: str, path: Path, refresh: bool, encoding: str = "latin-1") -> pd.DataFrame:
     """Read a CSV from the cache, downloading it first if needed. The file is cached exactly
     as downloaded. Some football-data rows have more fields than the header (extra odds
     columns at the end); only those extra trailing fields are dropped, never a row."""
@@ -111,8 +111,8 @@ def _read_cached(url: str, path: Path, refresh: bool) -> pd.DataFrame:
         "last_read_at_utc": datetime.now(timezone.utc).isoformat(),
     }
     manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
-    header = pd.read_csv(path, encoding="latin-1", nrows=0).columns
-    return pd.read_csv(path, encoding="latin-1", engine="python",
+    header = pd.read_csv(path, encoding=encoding, nrows=0).columns
+    return pd.read_csv(path, encoding=encoding, engine="python",
                        on_bad_lines=lambda fields: fields[:len(header)])
 
 
