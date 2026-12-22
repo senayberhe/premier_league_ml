@@ -12,12 +12,7 @@ A complete educational project that estimates Premier League championship probab
 | `synthetic_demo.py` | Runs the whole pipeline offline on 20 fictional clubs. |
 | `Premier_League_ML_Lesson.ipynb` | Step-by-step lesson notebook built on the synthetic data. |
 | `test_predictor.py` | Automated tests for the forecast (see [Testing](#testing)). |
-| `man_utd/` | The Manchester United analysis, kept separate from the forecast: |
-| `man_utd/man_utd_analysis.py` | Era comparison and trend chart. |
-| `man_utd/data/man_utd_premier_league_seasons.csv` | United's league record, 1992-93 to 2025-26. |
-| `man_utd/man_utd_findings.md` | Write-up of the analysis. |
-| `man_utd/man_utd_trends.png` | The trend chart the script draws. |
-| `man_utd/test_man_utd_analysis.py` | Its automated tests. |
+| `man_utd/` | The Manchester United analysis, with its own [README](man_utd/README.md): script, season data, findings, chart and tests. |
 
 ## Quick start (Mac, Windows, Linux)
 
@@ -80,25 +75,11 @@ Open `Premier_League_ML_Lesson.ipynb` in VS Code and pick the project's `.venv` 
 
 ## Manchester United historical analysis
 
-A season-by-season look at Manchester United in the Premier League, comparing Ferguson's era (through 2012-13) with the seasons since. Everything for it lives in the [`man_utd/`](man_utd/) folder. Read the findings in [`man_utd/man_utd_findings.md`](man_utd/man_utd_findings.md), which also discusses the in-progress 2026/27 season separately.
+A season-by-season look at Manchester United in the Premier League, comparing Ferguson's era (through 2012-13) with the seasons since. Everything for it, including how to run it and where the data comes from, is in [`man_utd/README.md`](man_utd/README.md). Quick start:
 
 ```bash
 uv run python man_utd/man_utd_analysis.py
 ```
-
-This prints the era comparison and the season record, and regenerates `man_utd/man_utd_trends.png`.
-
-**About the data.** [`man_utd/data/man_utd_premier_league_seasons.csv`](man_utd/data/man_utd_premier_league_seasons.csv) holds one row per completed season (finish, games played, wins, draws, losses, goals, points). It was transcribed from the [United season-by-season archive](https://www.unitedhistory.co.uk/manchester-united-season-stats.html) and cross-checked against it on 2026-12-18: all 34 seasons matched.
-
-The script checks the CSV every time it loads and stops with an error that names the bad season if:
-
-- a column or value is missing, a count is negative, or a number isn't whole;
-- a season label isn't in the form `1999-00`, is repeated, or seasons are missing in between;
-- games played don't match the league size (42 games up to 1994-95, 38 after);
-- wins + draws + losses don't equal games played, or 3 × wins + draws doesn't equal points;
-- a finish is outside the table (1–22 up to 1994-95, 1–20 after).
-
-These checks catch typos that don't add up. A wrong number that still adds up can only be caught by comparing with the source again, so re-check new rows when you add a season.
 
 ## Testing
 
@@ -109,7 +90,7 @@ uv run pytest -q
 All tests run offline, in about 20 seconds.
 
 - `test_predictor.py` checks the match probabilities, points table, schedule handling, the absence of look-ahead in features, goal-model training, the season simulation (fixed, path-dependent and classifier-driven), tiebreakers and point deductions, every model (Dixon–Coles, hierarchical, logistic, XGBoost, CatBoost), the extra features, and both backtests (including that every model trains only on results up to its cutoff), using synthetic data.
-- `man_utd/test_man_utd_analysis.py` runs on the real United CSV. It checks loading and the 42-to-38 game scaling, the era split, and that the era figures quoted in `man_utd/man_utd_findings.md` still match the data. It also checks that broken copies of the CSV are rejected, and that the chart is written.
+- `man_utd/test_man_utd_analysis.py` runs on the real United CSV; see [`man_utd/README.md`](man_utd/README.md#testing).
 
 The real-data forecast is tested end to end with the download replaced by synthetic data. The download itself, and the live data sources, are not tested.
 
