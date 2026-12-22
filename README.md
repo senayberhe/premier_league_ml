@@ -43,6 +43,7 @@ uv run python premier_league_predictor.py --as-of YYYY-MM-DD --simulations 10000
 - `--current-season 2026` targets the 2026/27 Premier League.
 - `--simulations 10000` generates 10,000 possible completions of the remaining schedule.
 - Before forecasting, it runs a **rolling backtest** on the last 5 completed seasons (change with `--backtest-seasons`). Each season is predicted by a model trained only on the seasons before it, and scored against a naive baseline that knows nothing about the teams. It then refits the models on all results known by the cutoff.
+- It also runs a **rolling-origin backtest** on those same seasons. Each past season is forecast from several points in it: matchweeks 0, 10, 20 and 30 by default (change with `--origin-matchweeks 5 15 25`, or give the flag with no numbers to skip it). Each forecast uses only the results known at that point, exactly like a live forecast. It scores the remaining-match predictions (Brier, log loss, calibration table) and the **title** forecast against the real champion. Each forecast runs `--backtest-simulations` seasons (default 2000).
 - It reports probabilities, average final points, finish position, and five next-fixture 1X2 forecasts; it exports a CSV.
 - A valid, complete 380-fixture schedule with precisely 20 clubs is required. If sources are unavailable or inconsistent, the script stops with an error instead of inventing matches.
 - It lists clubs that have no earlier seasons in the data; they start at an average Elo rating. Normally these are only promoted clubs. If more than 3 are listed, it warns: a club is probably spelled differently in the two sources, so add the missing spelling to `TEAM_ALIASES` in `premier_league_predictor.py`.
@@ -81,7 +82,7 @@ uv run pytest -q
 
 All tests run offline in a few seconds.
 
-- `test_predictor.py` checks the match probabilities, points table, schedule handling, the absence of look-ahead in features, goal-model training, and the season simulation, using synthetic data.
+- `test_predictor.py` checks the match probabilities, points table, schedule handling, the absence of look-ahead in features, goal-model training, the season simulation, and both backtests (including that a rolling-origin forecast trains only on results up to its cutoff), using synthetic data.
 - `test_man_utd_analysis.py` runs on the real United CSV. It checks loading and the 42-to-38 game scaling, the era split, and that the era figures quoted in `man_utd_findings.md` still match the data. It also checks that broken copies of the CSV are rejected, and that the chart is written.
 
 The real-data forecast is tested end to end with the download replaced by synthetic data. The download itself, and the live data sources, are not tested.
@@ -95,6 +96,9 @@ The real-data forecast is tested end to end with the download replaced by synthe
 - **Monte Carlo:** repeatedly samples all remaining results and recalculates points, goal difference, goals scored, champion.
 - **Out-of-sample evaluation:** model sees only earlier seasons; evaluation uses a later, completely held-out season.
 - **Rolling backtest:** repeat the out-of-sample evaluation for several seasons in turn (train on everything before 2021/22, test on 2021/22; then train up to 2021/22, test on 2022/23; and so on). One lucky season can mislead; several cannot easily.
+- **Rolling-origin backtest:** pretend it is matchweek 10 (or 0, 20, 30) of a past season, forecast the rest of that season using only what was known then, and score it against what really happened. Repeat for several origins and seasons. Matchweek *m* means the day on which the season's (10·*m*)-th match was played, since the data has no matchweek column; matchweek 0 is the day before the season starts.
+- **Calibration:** whether forecast probabilities match how often things really happen. If the model says "40% home win" for 500 matches, about 200 of them should be home wins. The calibration table groups forecasts into bins (0.3–0.4, 0.4–0.5, …) and compares the average forecast with the observed share. **Calibration error** is the average size of that gap; a model that always predicts league averages can score well on it while knowing nothing, so read it next to Brier and log loss.
+- **Title Brier:** sum over the 20 clubs of (title probability − 1 if champion, else 0)². 0 is a perfect forecast; giving every club 1/20 scores 0.95.
 - **Brier skill:** `1 - model Brier / baseline Brier`, the share of the baseline's error the model removes. Above 0 means better than the baseline.
 - **Brier score:** average sum of squared prediction errors across home/draw/away, smaller is better.
 - **Log loss:** penalizes confident wrong predictions strongly; smaller is better.
@@ -107,7 +111,7 @@ The real-data forecast is tested end to end with the download replaced by synthe
 4. Elo defaults for newly promoted clubs are crude, and historical Premier League data alone cannot fully calibrate promoted teams. Improve with Championship/transfer/player data.
 5. It does not include future injuries, lineups, schedule congestion, European games, manager changes, weather, or market odds.
 6. It assumes standard points and only the first three league sorting criteria: points, goal difference, goals scored. Rare further tie-breakers and point deductions are not implemented.
-7. The rolling backtest scores **match** predictions across several seasons. It does not yet score **title** predictions: to assess those rigorously, run the full forecast from past as-of dates and compare the predicted champions with the real ones across many seasons.
+7. The rolling-origin backtest scores **title** forecasts, but with the default 5 seasons that is only 5 champions, so the title scores are noisy. Treat them as a sanity check, not proof. Point deductions are not applied when the real champion is decided.
 8. Simulation sampling uncertainty is not the same as model uncertainty. 10,000 runs reduce Monte Carlo noise but do not eliminate parameter bias or data uncertainty.
 9. `--as-of` is **end-of-day** and historical results may be corrected later by the provider. For strict historical reproducibility, use date-stamped or pinned provider snapshots.
 

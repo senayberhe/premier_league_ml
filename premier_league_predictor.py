@@ -312,6 +312,231 @@ def backtest_report(rows: pd.DataFrame, test_seasons: list[int]) -> pd.DataFrame
     return table
 
 
+DEFAULT_ORIGIN_MATCHWEEKS = (0, 10, 20, 30)
+MATCHES_PER_ROUND = 10
+OUTCOMES = ("home", "draw", "away")
+
+
+def origin_cutoff(season_results: pd.DataFrame, matchweek: int) -> pd.Timestamp:
+    """End-of-day cutoff after about `matchweek` rounds of one season.
+
+    The data has no matchweek column, so matchweek m means the day on which the season's
+    (10*m)-th match was played; every match on or before that day counts as played.
+    Matchweek 0 is the day before the season's first match.
+    """
+    dates = season_results["date"].sort_values().reset_index(drop=True)
+    n_played = matchweek * MATCHES_PER_ROUND
+    if matchweek < 0 or n_played >= len(dates):
+        raise ValueError(f"Matchweek {matchweek} leaves no matches to forecast "
+                         f"in a season of {len(dates)} matches.")
+    if matchweek == 0:
+        return dates.iloc[0].normalize() - pd.Timedelta(days=1)
+    return dates.iloc[n_played - 1].normalize()
+
+
+def season_champion(season_results: pd.DataFrame) -> str:
+    """Champion of a completed season by points, then goal difference, then goals scored."""
+    teams = sorted(set(season_results.home) | set(season_results.away))
+    table = current_standings(season_results, teams)
+    table["gd"] = table["gf"] - table["ga"]
+    ranked = table.sort_values(["points", "gd", "gf"], ascending=False)
+    if (ranked.iloc[0][["points", "gd", "gf"]] == ranked.iloc[1][["points", "gd", "gf"]]).all():
+        warnings.warn(f"Top two clubs are level on points, GD and GF; "
+                      f"picking {ranked.index[0]} as champion.")
+    return str(ranked.index[0])
+
+
+def forecast_from_origin(results: pd.DataFrame, season: int, matchweek: int,
+                         n_sims: int = 2000, seed: int = 0):
+    """Forecast the rest of a past season using only results known at the matchweek cutoff.
+
+    This repeats what run() does live: ratings and goal models use results up to the
+    cutoff, ratings stay fixed for the remaining fixtures, and the season is finished by
+    simulation. The baseline gives every remaining match the training data's average home
+    and away goals and starts from the same real table, so it knows the table at the
+    cutoff but nothing else about the teams.
+
+    Returns (matches, title): one row per remaining match and one row per club.
+    """
+    season_games = results.loc[results.season == season].sort_values(["date", "home", "away"])
+    teams = sorted(set(season_games.home) | set(season_games.away))
+    if len(season_games) != 380 or len(teams) != 20:
+        raise ValueError(f"Season {season} is not a complete 20-club, 380-match season "
+                         f"({len(teams)} clubs, {len(season_games)} matches).")
+    cutoff = origin_cutoff(season_games, matchweek)
+    observed = results.loc[(results.season < season) |
+                           ((results.season == season) & (results.date <= cutoff))]
+    played = season_games.loc[season_games.date <= cutoff]
+    future = season_games.loc[season_games.date > cutoff].reset_index(drop=True)
+
+    history, ratings = build_features(observed)
+    # Before the first match, observed data ends last season: still regress Elo and reset form.
+    ratings.start_season(season)
+    models = fit_goal_models(history)
+    future_features = pd.DataFrame([ratings.features(row.home, row.away)
+                                    for row in future.itertuples(index=False)])
+    lh, la = predict_goals(models, future_features)
+    base_h = np.full(len(future), history.hg.mean())
+    base_a = np.full(len(future), history.ag.mean())
+
+    standings = current_standings(played, teams)
+    # The same seed for both runs, so differences come from the forecasts, not the dice.
+    model_sim = simulate_league(teams, standings, future, lh, la, n_sims=n_sims, seed=seed)
+    base_sim = simulate_league(teams, standings, future, base_h, base_a, n_sims=n_sims, seed=seed)
+
+    matches = future[["season", "date", "home", "away", "hg", "ag"]].copy()
+    matches["matchweek"] = matchweek
+    matches["outcome"] = target_labels(future)
+    model_p, base_p = result_probabilities(lh, la), result_probabilities(base_h, base_a)
+    for k, name in enumerate(OUTCOMES):
+        matches[f"p_{name}"] = model_p[:, k]
+        matches[f"baseline_p_{name}"] = base_p[:, k]
+
+    title = model_sim[["team", "title_probability"]].merge(
+        base_sim[["team", "title_probability"]].rename(
+            columns={"title_probability": "baseline_title_probability"}), on="team")
+    title["season"] = season
+    title["matchweek"] = matchweek
+    title["cutoff"] = cutoff
+    title["played"] = len(played)
+    title["champion"] = title["team"] == season_champion(season_games)
+    return matches, title
+
+
+def calibration_table(probs: np.ndarray, outcomes: np.ndarray, n_bins: int = 10) -> pd.DataFrame:
+    """Reliability table: per outcome and probability bin, the average forecast vs. how often
+    that outcome really happened. A well-calibrated model has forecast close to observed."""
+    edges = np.linspace(0, 1, n_bins + 1)
+    rows = []
+    for k, name in enumerate(OUTCOMES):
+        p = probs[:, k]
+        happened = outcomes == k
+        bins = np.digitize(p, edges[1:-1])  # 0 .. n_bins-1; a forecast of exactly 1 goes in the top bin
+        for b in range(n_bins):
+            in_bin = bins == b
+            if in_bin.any():
+                rows.append({"outcome": name, "bin": f"{edges[b]:.1f}-{edges[b + 1]:.1f}",
+                             "matches": int(in_bin.sum()),
+                             "forecast": float(p[in_bin].mean()),
+                             "observed": float(happened[in_bin].mean())})
+    return pd.DataFrame(rows)
+
+
+def expected_calibration_error(probs: np.ndarray, outcomes: np.ndarray, n_bins: int = 10) -> float:
+    """Match-weighted average gap between forecast and observed frequency, averaged over
+    home/draw/away. 0 is perfect; 0.02 means forecasts are off by about 2 points on average."""
+    table = calibration_table(probs, outcomes, n_bins)
+    weighted_gap = (table["forecast"] - table["observed"]).abs() * table["matches"]
+    return float((weighted_gap.groupby(table["outcome"]).sum() / len(outcomes)).mean())
+
+
+def match_scores(matches: pd.DataFrame) -> pd.DataFrame:
+    """Brier, log loss and calibration error of the remaining-match forecasts, per origin."""
+    model_cols = [f"p_{name}" for name in OUTCOMES]
+    base_cols = [f"baseline_p_{name}" for name in OUTCOMES]
+    rows = []
+    for matchweek, group in matches.groupby("matchweek"):
+        y = group["outcome"].to_numpy()
+        actual = np.eye(3)[y]
+        p, b = group[model_cols].to_numpy(), group[base_cols].to_numpy()
+        rows.append({
+            "matchweek": matchweek, "matches": len(group),
+            "brier": float(np.mean(np.sum((p - actual) ** 2, axis=1))),
+            "baseline_brier": float(np.mean(np.sum((b - actual) ** 2, axis=1))),
+            "log_loss": log_loss(y, p, labels=[0, 1, 2]),
+            "baseline_log_loss": log_loss(y, b, labels=[0, 1, 2]),
+            "calibration_error": expected_calibration_error(p, y),
+            "baseline_calibration_error": expected_calibration_error(b, y),
+        })
+    return pd.DataFrame(rows).set_index("matchweek")
+
+
+def title_scores(title: pd.DataFrame, n_sims: int) -> pd.DataFrame:
+    """Score each title forecast (one season, one origin) against the real champion.
+
+    title_brier: sum over clubs of (probability - 1 if champion else 0)^2; 0 is perfect, 2 is
+    the worst. title_log_loss: -log(probability given to the real champion), with a floor of
+    half a simulation so a champion that never won a simulated season gives a finite score.
+    champion_rank: 1 means the real champion was the favourite.
+    """
+    floor = 0.5 / n_sims
+    rows = []
+    for (season, matchweek), group in title.groupby(["season", "matchweek"]):
+        is_champ = group["champion"].to_numpy()
+        row = {"season": season, "matchweek": matchweek, "played": int(group["played"].iloc[0]),
+               "champion": group.loc[group["champion"], "team"].iloc[0]}
+        for prefix, column in (("", "title_probability"),
+                               ("baseline_", "baseline_title_probability")):
+            p = group[column].to_numpy()
+            p_champ = float(p[is_champ][0])
+            row[f"{prefix}title_brier"] = float(np.sum((p - is_champ) ** 2))
+            row[f"{prefix}champion_probability"] = p_champ
+            row[f"{prefix}title_log_loss"] = float(-np.log(max(p_champ, floor)))
+            row[f"{prefix}champion_rank"] = int((p > p_champ).sum() + 1)
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def rolling_origin_backtest(results: pd.DataFrame, test_seasons: list[int],
+                            matchweeks=DEFAULT_ORIGIN_MATCHWEEKS,
+                            n_sims: int = 2000, seed: int = 0):
+    """Forecast each test season from several matchweeks, each time using only what was known.
+
+    Returns (matches, titles): every remaining-match forecast, and one scored title
+    forecast per (season, matchweek).
+    """
+    if not matchweeks:
+        raise ValueError("Rolling-origin backtest needs at least one matchweek.")
+    match_parts, title_parts = [], []
+    for season in test_seasons:
+        for matchweek in matchweeks:
+            matches, title = forecast_from_origin(results, season, matchweek, n_sims, seed)
+            match_parts.append(matches)
+            title_parts.append(title)
+    matches = pd.concat(match_parts, ignore_index=True)
+    titles = title_scores(pd.concat(title_parts, ignore_index=True), n_sims)
+    return matches, titles
+
+
+def rolling_origin_report(results: pd.DataFrame, test_seasons: list[int],
+                          matchweeks=DEFAULT_ORIGIN_MATCHWEEKS, n_sims: int = 2000):
+    matches, titles = rolling_origin_backtest(results, test_seasons, matchweeks, n_sims)
+    print(f"\nROLLING-ORIGIN BACKTEST — {len(test_seasons)} seasons x {len(matchweeks)} "
+          f"origins (matchweeks {', '.join(map(str, matchweeks))}), {n_sims} simulations each")
+    print("Each forecast uses only results up to its origin, like a live forecast would.")
+
+    print("\nRemaining-match forecasts, by origin matchweek (all seasons pooled)")
+    print(match_scores(matches).round(3).to_string())
+
+    model_p = matches[[f"p_{name}" for name in OUTCOMES]].to_numpy()
+    calibration = calibration_table(model_p, matches["outcome"].to_numpy())
+    print("\nMatch calibration, all origins pooled (forecast vs. how often it happened)")
+    print(calibration.round(3).to_string(index=False))
+
+    summary = titles.groupby("matchweek").agg(
+        seasons=("season", "size"),
+        title_brier=("title_brier", "mean"),
+        baseline_title_brier=("baseline_title_brier", "mean"),
+        p_champion=("champion_probability", "mean"),
+        baseline_p_champion=("baseline_champion_probability", "mean"),
+        title_log_loss=("title_log_loss", "mean"),
+        baseline_title_log_loss=("baseline_title_log_loss", "mean"),
+        favourite_won=("champion_rank", lambda r: float((r == 1).mean())),
+        baseline_favourite_won=("baseline_champion_rank", lambda r: float((r == 1).mean())),
+    )
+    print("\nTitle forecasts, by origin matchweek (averaged over seasons; lower Brier/log loss "
+          "is better)")
+    print(summary.round(3).to_string())
+
+    detail = titles.pivot(index="season", columns="matchweek", values="champion_probability")
+    detail.index = [f"{season_label(s)} ({c})" for s, c in
+                    titles.groupby("season")["champion"].first().items()]
+    detail.columns = [f"MW{m}" for m in detail.columns]
+    print("\nProbability the model gave the real champion, by season and origin")
+    print(detail.round(3).to_string())
+    return matches, titles
+
+
 def current_standings(current: pd.DataFrame, teams: list[str]):
     stats = {t: {"points": 0, "gf": 0, "ga": 0, "played": 0} for t in teams}
     for row in current.itertuples(index=False):
@@ -440,7 +665,8 @@ def simulate_league(teams: list[str], standings: pd.DataFrame, future: pd.DataFr
 
 
 def run(as_of: str, simulations: int, first_season: int, current_season: int,
-        output_path: str | None, backtest_seasons: int = 5):
+        output_path: str | None, backtest_seasons: int = 5,
+        origin_matchweeks=DEFAULT_ORIGIN_MATCHWEEKS, backtest_simulations: int = 2000):
     cutoff = pd.Timestamp(as_of).normalize()
     results, fixtures = download_data(first_season, current_season)
     teams, current_played, future = prepare_schedule(results, fixtures, cutoff, current_season)
@@ -451,7 +677,12 @@ def run(as_of: str, simulations: int, first_season: int, current_season: int,
     observed = results.loc[(results.season < current_season) |
                            ((results.season == current_season) & (results.date <= cutoff))]
     history, ratings = build_features(observed)
-    backtest_report(history, backtest_seasons_for(history, current_season, backtest_seasons))
+    test_seasons = backtest_seasons_for(history, current_season, backtest_seasons)
+    backtest_report(history, test_seasons)
+    if origin_matchweeks:
+        completed_seasons = results.loc[results.season < current_season]
+        rolling_origin_report(completed_seasons, test_seasons, origin_matchweeks,
+                              backtest_simulations)
     models = fit_goal_models(history)
     standings = current_standings(current_played, teams)
     fixture_features = pd.DataFrame([
@@ -503,13 +734,19 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--output", default="champion_probabilities.csv")
     parser.add_argument("--backtest-seasons", type=int, default=5,
                         help="How many past seasons to backtest the model on (default: 5)")
+    parser.add_argument("--origin-matchweeks", type=int, nargs="*",
+                        default=list(DEFAULT_ORIGIN_MATCHWEEKS),
+                        help="Matchweeks to forecast each backtest season from (default: "
+                             "%(default)s). Give the flag with no numbers to skip it.")
+    parser.add_argument("--backtest-simulations", type=int, default=2000,
+                        help="Simulated seasons per backtest forecast (default: %(default)s)")
     return parser
 
 
 def main():
     args = build_parser().parse_args()
     run(args.as_of, args.simulations, args.first_season, args.current_season, args.output,
-        args.backtest_seasons)
+        args.backtest_seasons, args.origin_matchweeks, args.backtest_simulations)
 
 
 if __name__ == "__main__":

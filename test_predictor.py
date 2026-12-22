@@ -164,6 +164,7 @@ def test_run_end_to_end_with_mocked_download(monkeypatch, tmp_path, capsys):
     printed = capsys.readouterr().out
     assert "no earlier seasons in the data" in printed
     assert "ROLLING BACKTEST — 3 seasons" in printed
+    assert "ROLLING-ORIGIN BACKTEST — 3 seasons x 4 origins" in printed
     assert np.isclose(summary.title_probability.sum(), 1.0)
     assert output.exists()
 
@@ -220,3 +221,121 @@ def test_backtest_row_matches_single_season_evaluation():
     single = evaluate_season(features, 2025)
     assert np.isclose(row["brier"], single["brier"])
     assert np.isclose(row["log_loss"], single["log_loss"])
+
+
+def _synthetic_results():
+    from synthetic_demo import make_data
+    history, _, _ = make_data()
+    return history  # four complete synthetic seasons, 2022-2025, 10 matches per weekly date
+
+
+def test_origin_cutoff_counts_rounds_of_matches():
+    import pytest
+    from premier_league_predictor import origin_cutoff
+    season = _synthetic_results().query("season == 2024")
+    first = season.date.min()
+    assert origin_cutoff(season, 0) == first - pd.Timedelta(days=1)
+    cutoff = origin_cutoff(season, 10)
+    assert (season.date <= cutoff).sum() == 100
+    with pytest.raises(ValueError):
+        origin_cutoff(season, 38)  # nothing left to forecast
+
+
+def test_season_champion_uses_goal_difference_tiebreak():
+    from premier_league_predictor import season_champion
+    games = pd.DataFrame([
+        {"home": "A", "away": "C", "hg": 1, "ag": 0},
+        {"home": "B", "away": "C", "hg": 4, "ag": 0},  # A and B level on points; B better GD
+    ])
+    assert season_champion(games) == "B"
+
+
+def test_origin_forecast_uses_only_results_known_at_cutoff(monkeypatch):
+    import premier_league_predictor as plp
+    results = _synthetic_results()
+    trained_up_to = []
+    real_fit = plp.fit_goal_models
+
+    def recording_fit(training):
+        trained_up_to.append(training.date.max())
+        return real_fit(training)
+
+    monkeypatch.setattr(plp, "fit_goal_models", recording_fit)
+    matches, title = plp.forecast_from_origin(results, 2024, 20, n_sims=200)
+    cutoff = title.cutoff.iloc[0]
+    assert trained_up_to == [cutoff]  # trained on games through the cutoff, none after
+    assert (matches.date > cutoff).all()
+    assert len(matches) + title.played.iloc[0] == 380
+    assert np.isclose(title.title_probability.sum(), 1.0)
+    assert np.isclose(title.baseline_title_probability.sum(), 1.0)
+    assert title.champion.sum() == 1
+
+
+def test_preseason_origin_resets_form_before_forecasting(monkeypatch):
+    """Bug guard: at matchweek 0 no game of the new season is known yet, so the ratings
+    must still be moved into the new season (fresh form, regressed Elo)."""
+    import premier_league_predictor as plp
+    seen = []
+    real_predict = plp.predict_goals
+
+    def recording_predict(models, X):
+        seen.append(X.copy())
+        return real_predict(models, X)
+
+    monkeypatch.setattr(plp, "predict_goals", recording_predict)
+    plp.forecast_from_origin(_synthetic_results(), 2024, 0, n_sims=100)
+    X = seen[0]
+    assert len(X) == 380
+    assert np.allclose(X.home_form_ppg, 1.35)  # the no-games-yet form prior
+
+
+def test_calibration_error_small_when_forecasts_are_honest():
+    from premier_league_predictor import calibration_table, expected_calibration_error
+    rng = np.random.default_rng(0)
+    probs = rng.dirichlet([3, 2, 2], size=20000)
+    honest = np.array([rng.choice(3, p=p) for p in probs])
+    assert expected_calibration_error(probs, honest) < 0.01
+    # Overconfident: the outcomes are random, whatever the forecast said.
+    random_outcomes = rng.choice(3, size=len(probs))
+    assert expected_calibration_error(probs, random_outcomes) > 0.05
+    table = calibration_table(probs, honest)
+    assert (table.groupby("outcome").matches.sum() == len(probs)).all()
+
+
+def test_title_scores_brier_rank_and_log_floor():
+    from premier_league_predictor import title_scores
+    title = pd.DataFrame({
+        "team": ["A", "B", "C"], "season": 2024, "matchweek": 10, "played": 100,
+        "title_probability": [0.7, 0.3, 0.0],
+        "baseline_title_probability": [0.0, 0.5, 0.5],
+        "champion": [False, True, False],
+    })
+    row = title_scores(title, n_sims=1000).iloc[0]
+    assert row.champion == "B"
+    assert np.isclose(row.title_brier, 0.7**2 + 0.7**2 + 0)
+    assert row.champion_rank == 2
+    assert np.isclose(row.title_log_loss, -np.log(0.3))
+    assert row.baseline_champion_rank == 1  # tied favourites both count as rank 1
+    # A real champion with probability 0 gets a finite score from the half-simulation floor.
+    title["champion"] = [False, False, True]
+    assert np.isclose(title_scores(title, n_sims=1000).iloc[0].title_log_loss, -np.log(0.0005))
+
+
+def test_rolling_origin_backtest_beats_baseline_preseason():
+    from premier_league_predictor import match_scores, rolling_origin_backtest
+    matches, titles = rolling_origin_backtest(_synthetic_results(), [2023, 2024, 2025],
+                                              matchweeks=[0, 19], n_sims=300)
+    assert len(titles) == 6
+    assert set(matches.matchweek) == {0, 19}
+    scores = match_scores(matches)
+    assert (scores.brier < scores.baseline_brier).all()
+    # Pre-season the baseline gives every club 1/20; real team strength must do better.
+    preseason = titles.query("matchweek == 0")
+    assert preseason.title_brier.mean() < preseason.baseline_title_brier.mean()
+
+
+def test_cli_origin_matchweeks_can_be_switched_off():
+    from premier_league_predictor import build_parser
+    assert build_parser().parse_args([]).origin_matchweeks == [0, 10, 20, 30]
+    assert build_parser().parse_args(["--origin-matchweeks"]).origin_matchweeks == []
+    assert build_parser().parse_args(["--origin-matchweeks", "5", "25"]).origin_matchweeks == [5, 25]
