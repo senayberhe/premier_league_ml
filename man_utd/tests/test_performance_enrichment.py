@@ -191,7 +191,6 @@ def test_build_inputs_reports_an_unreachable_source_instead_of_failing(monkeypat
     status = pe.build_inputs(tmp_path, matches=season_matches())
     assert "could not download" in status["xg_team_matches.csv"]
     assert "could not download" in status["transfers.csv"]
-    assert "no free source" in status["injuries.csv"]
     assert not any(tmp_path.glob("*.csv"))  # nothing half-built is left behind
 
 
@@ -206,6 +205,8 @@ def test_build_inputs_writes_checked_files(monkeypatch, tmp_path):
                                   "fee_cleaned": [10.0]})
 
     def fake_read(url, path, refresh, encoding="latin-1"):
+        if "salimt" in url:
+            raise RuntimeError("injury source unreachable")
         if "fixtures" in url:
             return full
         return appearances if "appearances" in url else raw_transfers
@@ -218,5 +219,73 @@ def test_build_inputs_writes_checked_files(monkeypatch, tmp_path):
     assert status["xg_team_matches.csv"].startswith("built")
     assert len(pd.read_csv(tmp_path / "xg_team_matches.csv")) == 4
     assert pd.read_csv(tmp_path / "transfers.csv").team.tolist() == ["Arsenal"]
+    assert "could not download the injury files" in status["injuries.csv"]
     again = pe.build_inputs(tmp_path, matches=season_matches())  # nothing missing now
     assert again["xg_team_matches.csv"] == again["transfers.csv"] == "present (existing file kept)"
+
+
+# --- Injuries: matching Transfermarkt players to Premier League clubs ---
+
+@pytest.mark.parametrize("name, key", [
+    ("Jurriën Timber (420243)", "jurrien timber"), ("Jurriën Timber #11707", "jurrien timber"),
+    ("Chido Obi-Martin", "chido obi martin"), ("N'Golo Kanté", "ngolo kante"),
+])
+def test_player_keys_ignore_accents_punctuation_and_ids(name, key):
+    assert pe.player_key(name) == key
+
+
+@pytest.mark.parametrize("label, season", [("24/25", 2024), ("99/00", 1999), ("00/01", 2000)])
+def test_transfermarkt_season_labels(label, season):
+    assert pe.season_from_label(label) == season
+
+
+def test_unparseable_season_labels_are_missing():
+    assert np.isnan(pe.season_from_label("2024"))
+
+
+def profiles_and_values():
+    profiles = pd.DataFrame({"player_id": [1, 2, 3, 4, 5, 6],
+                             "player_name": ["Bruno Fernandes (1)", "Bruno Fernandes (2)",
+                                             "Fred (3)", "Fred (4)", "Lone Name (5)", "Low Value (6)"]})
+    values = pd.DataFrame({"player_id": [1, 1, 2, 3, 4, 6], "value": [8e7, 7e7, 1e5, 3e7, 2e7, 1e5]})
+    return profiles, values
+
+
+def test_namesakes_resolve_only_to_a_clear_standout():
+    resolved = pe.resolve_players(*profiles_and_values())
+    assert resolved["bruno fernandes"] == 1  # worth far more than his namesake
+    assert "fred" not in resolved            # two valuable Freds: too close to call
+    assert resolved["lone name"] == 5        # a unique name is kept even without values
+    assert resolved["low value"] == 6
+
+
+def test_injuries_are_attributed_to_the_club_the_player_played_for():
+    profiles, values = profiles_and_values()
+    resolved = pe.resolve_players(profiles, values)
+    injuries = pd.DataFrame({
+        "player_id": [1, 1, 1, 2, 3, 5],
+        "season_name": ["23/24", "23/24", "23/24", "23/24", "23/24", "23/24"],
+        "injury_reason": ["Knee", "Knee", "Ankle", "Back", "Calf", "Hip"],
+        "from_date": ["2023-09-01", "2023-09-01", "2024-01-01", "2023-10-01", "2023-11-01",
+                      "2023-12-01"],
+        "days_missed": [10.0, 30.0, 5.0, 99.0, 20.0, 15.0], "games_missed": [1, 4, 1, 9, 3, 2]})
+    minutes = pd.DataFrame({"season": [2023, 2023, 2023, 2023],
+                            "team": ["Man United", "Fulham", "Leeds", "Burnley"],
+                            "player": ["Bruno Fernandes #1228", "Fred #6817", "Lone Name #9",
+                                       "Lone Name #9"],
+                            "minutes": [3000, 2000, 900, 400]})
+    result = pe.injuries_from_transfermarkt(injuries, resolved, minutes)
+    # Bruno's knee spell is listed twice: only the 30-day record stays. The namesake's back
+    # injury, the unresolved Fred and the mid-season mover (Lone Name) are all left out.
+    assert result.player.tolist() == ["Bruno Fernandes #1228", "Bruno Fernandes #1228"]
+    assert set(result.team) == {"Man United"}
+    assert sorted(result.days_missed) == [5.0, 30.0]
+    assert pe.summarize_availability(result).reported_days_missed.tolist() == [35.0]
+
+
+def test_injuries_wait_for_player_minutes(monkeypatch, tmp_path):
+    def offline(*args, **kwargs):
+        raise RuntimeError("no connection")
+    monkeypatch.setattr(pe.ma, "_read_cached", offline)
+    status = pe.build_inputs(tmp_path, matches=season_matches())
+    assert status["injuries.csv"] == "not built: needs player_appearances.csv first"

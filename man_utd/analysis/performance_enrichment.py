@@ -6,6 +6,8 @@ This module does not assign a single universal meaning to xG or injury records.
 from __future__ import annotations
 
 from pathlib import Path
+import re
+import unicodedata
 
 import numpy as np
 import pandas as pd
@@ -124,13 +126,22 @@ def summarize_availability(injuries: pd.DataFrame) -> pd.DataFrame:
 # - Transfers: Transfermarkt fees collected by github.com/ewenme/transfers, which stops
 #   after 2022-23. Loans are left out; "free transfer" counts as a known fee of 0.
 #
-# Injuries have no free source with consistent coverage, so injuries.csv is never built.
+# - Injuries: Transfermarkt injury histories collected by github.com/salimt/football-datasets.
+#   They name players but not clubs, so each injured player is matched by name to the club
+#   he played league minutes for that season (from the Understat minutes above). See
+#   injuries_from_transfermarkt for the rules that keep namesakes out.
 
 ENRICHMENT_DIR = ma.ROOT / "data" / "enrichment"
 RAW_DIR = ma.CACHE_DIR / "enrichment"
 XG_ARCHIVE_URL = "https://www.xgtables.io/history/epl/{season}/{name}.csv"
 XG_SEASONS = range(2017, ma.CURRENT_SEASON)  # the archive starts in 2017-18
 XG_SOURCE = "Understat (xgtables.io archive)"
+SALIMT_URL = ("https://raw.githubusercontent.com/salimt/football-datasets/main/datalake/"
+              "transfermarkt/{path}")
+INJURY_FILES = {"injuries": "player_injuries/player_injuries_updated_20260929.csv",
+                "profiles": "player_profiles/player_profiles.csv",
+                "market_values": "player_market_value/player_market_value.csv"}
+INJURY_SOURCE = "Transfermarkt (salimt/football-datasets)"
 TRANSFERS_URL = ("https://raw.githubusercontent.com/ewenme/transfers/master/data/"
                  "premier-league.csv")
 
@@ -230,6 +241,87 @@ def transfers_from_ewenme(raw: pd.DataFrame) -> pd.DataFrame:
                          "window": permanent.transfer_period}).reset_index(drop=True)
 
 
+def player_key(name: str) -> str:
+    """A spelling-insensitive player name: no accents, punctuation, case, or Transfermarkt's
+    "(12345)" id suffix, and no " #12345" Understat id suffix."""
+    name = re.sub(r"\s*(\(\d+\)|#\d+)$", "", str(name))
+    name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z ]", "", name.replace("-", " ")).strip()
+
+
+def season_from_label(label: str) -> float:
+    """Transfermarkt's "24/25" -> 2024 (start year); anything else -> NaN."""
+    match = re.fullmatch(r"(\d{2})/(\d{2})", str(label).strip())
+    if not match:
+        return np.nan
+    start = 2000 + int(match.group(1))
+    return float(start - 100 if start > ma.CURRENT_SEASON + 1 else start)
+
+
+def resolve_players(profiles: pd.DataFrame, market_values: pd.DataFrame,
+                    min_value: float = 5e6, margin: float = 5.0) -> pd.Series:
+    """Map each name key to one Transfermarkt player_id, or leave it out when unsure.
+
+    A name held by one player is kept. When several players share a name, the most
+    valuable one is kept only if his peak market value is at least `min_value` and at
+    least `margin` times the next namesake's: a Premier League player is nearly always
+    the clear standout. Otherwise the name is dropped, which undercounts rather than
+    giving one player another player's injuries.
+    """
+    peak = market_values.groupby("player_id").value.max()
+    players = profiles[["player_id", "player_name"]].copy()
+    players["key"] = players.player_name.map(player_key)
+    players["peak"] = players.player_id.map(peak).fillna(0.0)
+    players = players.sort_values(["key", "peak"], ascending=[True, False])
+    grouped = players.groupby("key")
+    best = grouped.head(1).set_index("key")
+    runner_up = grouped.peak.nth(1)
+    runner_up.index = players.loc[runner_up.index, "key"]
+    runner_up = runner_up.reindex(best.index).fillna(0.0)
+    namesakes = grouped.size()
+    keep = (namesakes == 1) | ((best.peak >= min_value) & (best.peak >= margin * runner_up))
+    return best.loc[keep, "player_id"]
+
+
+def injuries_from_transfermarkt(injuries: pd.DataFrame, resolved: pd.Series,
+                                minutes: pd.DataFrame) -> pd.DataFrame:
+    """Injury spells in the injuries.csv schema, attributed to Premier League clubs.
+
+    A spell counts for a club when (1) its season parses, (2) the player's name resolves
+    to exactly this Transfermarkt player (resolve_players), and (3) the player played
+    league minutes for exactly one club that season. Players who changed club mid-season,
+    or who never played a league minute that season, are left out: the totals are a
+    lower bound. `matches_missed` counts all competitions, as Transfermarkt reports it.
+    When one spell (same player, injury and start date) is listed twice with different
+    lengths, as when a first report is later updated, only the longest is kept.
+    """
+    rows = (injuries.sort_values("days_missed", ascending=False)
+            .drop_duplicates(["player_id", "injury_reason", "from_date"]))
+    rows["season"] = rows.season_name.map(season_from_label)
+    rows = rows.dropna(subset=["season"]).astype({"season": int})
+    key_of = pd.Series(resolved.index, index=resolved.to_numpy())
+    rows["key"] = rows.player_id.map(key_of)
+    rows = rows.dropna(subset=["key"])
+
+    played = minutes[minutes.minutes > 0].copy()
+    played["key"] = played.player.map(player_key)
+    clubs = played.groupby(["season", "key"]).agg(team=("team", "first"),
+                                                  clubs=("team", "nunique"),
+                                                  player=("player", "first"))
+    clubs = clubs[clubs.clubs == 1].drop(columns="clubs")
+    rows = rows.merge(clubs, left_on=["season", "key"], right_index=True, how="inner")
+    return pd.DataFrame({
+        "season": rows.season, "team": rows.team, "player": rows.player,
+        "days_missed": rows.days_missed, "matches_missed": rows.games_missed,
+        "source": INJURY_SOURCE, "injury": rows.injury_reason, "from_date": rows.from_date,
+    }).sort_values(["season", "team", "from_date"]).reset_index(drop=True)
+
+
+def _salimt(name: str, refresh: bool) -> pd.DataFrame:
+    return ma._read_cached(SALIMT_URL.format(path=INJURY_FILES[name]),
+                           RAW_DIR / f"salimt_{name}.csv", refresh, encoding="utf-8")
+
+
 def build_inputs(out_dir: Path = ENRICHMENT_DIR, matches: pd.DataFrame | None = None,
                  refresh: bool = False) -> dict[str, str]:
     """Build every input that has a public source and is missing from `out_dir`.
@@ -277,9 +369,23 @@ def build_inputs(out_dir: Path = ENRICHMENT_DIR, matches: pd.DataFrame | None = 
             status["transfers.csv"] = (f"built: {len(transfers):,} permanent transfers, "
                                        f"{ma.season_label(transfers.season.min())} to "
                                        f"{ma.season_label(transfers.season.max())}")
-    if not (out_dir / "injuries.csv").exists():
-        status["injuries.csv"] = ("not built: no free source with consistent coverage; "
-                                  "add a provider export to use it")
+    injuries_path = out_dir / "injuries.csv"
+    if (refresh or not injuries_path.exists()) and minutes_path.exists():
+        try:
+            raw = {name: _salimt(name, refresh) for name in INJURY_FILES}
+        except RuntimeError as error:
+            status["injuries.csv"] = f"could not download the injury files ({error})"
+        else:
+            resolved = resolve_players(raw["profiles"], raw["market_values"])
+            injuries = injuries_from_transfermarkt(raw["injuries"], resolved,
+                                                   pd.read_csv(minutes_path))
+            check_clubs(injuries, matches, "injuries")
+            injuries.to_csv(injuries_path, index=False)
+            status["injuries.csv"] = (f"built: {len(injuries):,} injury spells, "
+                                      f"{ma.season_label(injuries.season.min())} to "
+                                      f"{ma.season_label(injuries.season.max())}")
+    elif not injuries_path.exists():
+        status["injuries.csv"] = "not built: needs player_appearances.csv first"
     for filename in ("xg_team_matches.csv", "player_appearances.csv", "transfers.csv",
                      "injuries.csv"):
         if filename not in status:
