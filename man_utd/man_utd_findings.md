@@ -4,7 +4,7 @@
 
 This first pass uses final league tables from 1992-93 through 2025-26 (34 completed seasons). It compares Ferguson's final 21 Premier League seasons, ending in 2012-13, with the 13 completed seasons after him. The three opening seasons had 42 matches; all later seasons had 38. Era comparisons therefore use points per match and the equivalent points over 38 matches, rather than raw points alone.
 
-The current 2026-27 season is shown separately as an in-progress snapshot: the available table had United on 11 points from 15 matches (2 wins, 5 draws, 8 losses), in 19th place. That short sample is not mixed into full-season averages.
+The current 2026-27 season is shown separately as an in-progress snapshot: as of 22 December (latest league results through 21 December), United had 11 points from 16 matches (2 wins, 5 draws, 9 losses), in 20th place. That short sample is not mixed into full-season averages.
 
 ## What the numbers say
 
@@ -19,11 +19,11 @@ The current 2026-27 season is shown separately as an in-progress snapshot: the a
 | Goals scored per match | 2.009 | 1.591 |
 | Goals conceded per match | 0.868 | 1.150 |
 
-The post-Ferguson points rate is about 19% lower. Scoring fell about 21% per match while goals conceded rose about 33%. That is a two-sided performance decline, not just a change in league position or an unlucky title race.
+The post-Ferguson points rate is about 19% lower. Scoring fell about 21% per match while goals conceded rose about 33%. The outcome data therefore shows a two-sided performance decline; it does not by itself identify the causes.
 
 The clearest break is immediate: United went from 89 points and first place in 2012-13 to 64 points and seventh in 2013-14. The 25-point fall equals 0.66 points per match. The club later produced strong seasons—81 points and second in 2017-18, 74 points and second in 2020-21, 75 points and third in 2022-23, then 71 points and third in 2025-26—but did not sustain that level into a title challenge. This rebound-and-drop pattern points to volatility as well as a lower average.
 
-The recent extremes make the volatility plain. In 2024-25 United finished 15th with 42 points and 18 defeats, the club's most Premier League losses in a season. In 2025-26 they recovered to third with 71 points. In the 2026-27 snapshot, they had only 11 points from 15 matches. One good season can lift the average, but it does not yet show a stable return to the old standard.
+The recent extremes make the volatility plain. In 2024-25 United finished 15th with 42 points and 18 defeats, the club's most Premier League losses in a season. In 2025-26 they recovered to third with 71 points. In the 2026-27 snapshot, they had only 11 points from 16 matches. One good season can lift the average, but it does not yet show a stable return to the old standard.
 
 ## What may explain it
 
@@ -49,24 +49,27 @@ The 2005 leveraged takeover and later changes in football control are part of th
 
 ## Working conclusion
 
-The data supports this answer: United are losing because the club has been much less consistent at converting resources into a balanced, high-performing side. The post-2013 issue is not a single continuous collapse—there have been top-two and top-three seasons—but the club has not held that level. Lower scoring, more goals conceded, repeated swings in results, and several weak seasons are all visible. Leadership and recruitment continuity are plausible root causes, but the league table is evidence of the problem, not proof of the mechanism.
+The data supports this narrower answer: since 2013 United have produced fewer points per match, scored less often and conceded more often, with sharp swings between good and poor seasons. That is consistent with problems converting resources into a balanced, high-performing side. Leadership and recruitment continuity are plausible explanations, but this dataset cannot establish them as causes.
 
-## What to add for a deeper causal analysis
+## What to add next
 
-1. Match-level goals, shots, shots on target, home/away splits, and opponent strength from 1992 onward.
-2. Expected goals and possession/pressing measures where consistent data exists (coverage is much shorter than the results record).
-3. Transfer fees, sales, wages, contract length, age, minutes played, and player contribution; compare United with City, Liverpool, Arsenal, and Chelsea.
-4. Injury/availability records and squad continuity by season.
-5. Manager tenure and points per match before/after each appointment, with opponent and squad-strength controls.
+The companion notebook [`man_utd_deep_dive.ipynb`](man_utd_deep_dive.ipynb) includes match-level shot data since 2000-01, manager spells, home/away splits, half-time states, bookmaker expectations, and a post-2013 shot-share robustness check with season-cluster uncertainty and a later-season holdout. Its optional enrichment section defines xG, availability, transfer and player-minute inputs, but those provider datasets have not yet been loaded here; no findings about them are claimed.
 
-That analysis can distinguish a recruitment problem from tactical fit, injuries, weak chance creation, poor defence, or a rising competitive bar. The current script and chart are a reproducible baseline for that next stage.
+To narrow down causes, the next useful additions are:
+
+1. Shot-level expected goals and chance locations, where consistent historical coverage exists.
+2. Transfer fees and sales, wages, player age, minutes, and squad continuity; compare a broader set of clubs and multiple rebuilds.
+3. Injury/availability records, substitutions, and tactical indicators by match.
+4. Models that account for opponent strength, season effects, and small samples, with uncertainty intervals and time-based validation. The folder has a normalized input schema and aggregation functions for these sources, but the source files still need to be added before these hypotheses can be tested.
+
+These additions would help distinguish recruitment, tactical fit, injuries, chance creation, defensive structure, and a rising competitive bar. The current results establish the performance change; they do not yet isolate those mechanisms.
 
 ## Data and sources
 
 - Season rows in `data/man_utd_premier_league_seasons.csv` were transcribed from the [Manchester United season-by-season league archive](https://www.unitedhistory.co.uk/manchester-united-season-stats.html). The archive covers all listed seasons through 2025-26.
 - Earlier tables can be cross-checked against the [Premier League handbook tables](https://resources.premierleague.pulselive.com/premierleague/document/2025/07/24/99839920-d274-42aa-a2ac-e5612b4f6c61/PL_Handbook_25-26_Digital_24.07.pdf).
 - The Premier League confirms the 2024-25 15th-place finish and 42 points in its [season review](https://www.premierleague.com/en/news/4322001), and United's 2025-26 3rd-place finish and 71 points in its [2025-26 standings](https://www.premierleague.com/en/news/4491977/form-guide-and-upcoming-fixtures-in-2025-26-title-race-for-arsenal-aston-villa-chelsea-manchester-city).
-- The in-progress 2026-27 snapshot is from [TotalFTBL's season record](https://totalftbl.com/history/teams/manchester-united); the Premier League's [9 December 2026 report](https://www.premierleague.com/en/news/4790031/report) also places United in the bottom two at that point.
+- The in-progress 2026-27 snapshot (16 matches, 11 points, 20th) uses results through 21 December 2026 and is shown on the [Premier League fixtures page](https://www.premierleague.com/en/clubs/1/fixtures).
 - Leadership and player-registration accounting context comes from United's [2025 SEC annual filing](https://www.sec.gov/Archives/edgar/data/1549107/000110465925091251/manu-20250630x20f.htm) and [December 2025 interim filing](https://www.sec.gov/Archives/edgar/data/1549107/000110465926020486/manu-20251231xex99d1.htm).
 
 From the project folder, run `uv run python man_utd/man_utd_analysis.py` to print the era/season summaries and regenerate `man_utd_trends.png`. The CSV was cross-checked against the archive above on 2026-12-18 (all 34 seasons matched), and `test_man_utd_analysis.py` checks that the era figures in this write-up still match the data.

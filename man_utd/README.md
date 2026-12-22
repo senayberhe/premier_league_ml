@@ -17,7 +17,9 @@ For the deeper question of **why** United are falling and **how they could get b
 | `test_man_utd_analysis.py` | Automated tests (see [Testing](#testing)). |
 | `man_utd_deep_dive.ipynb` | The match-level deep dive: why United fell and what it would take to get back. |
 | `match_analysis.py` | Downloads, checks and summarises the match data the notebook uses. |
+| `performance_enrichment.py` | Validates and summarizes optional xG, injury, transfer, and player-minutes CSV inputs. |
 | `test_match_analysis.py` | Offline tests for `match_analysis.py`. |
+| `test_performance_enrichment.py` | Offline tests for `performance_enrichment.py`. |
 | `data/cache/` | The downloaded match files. Created on first run and not committed (see [Match data](#match-data-for-the-deep-dive)). |
 
 ## Run it
@@ -73,9 +75,22 @@ These checks catch typos that don't add up. A wrong number that still adds up ca
 - **Completed seasons, 2000-01 to 2025-26:** [football-data.co.uk](https://www.football-data.co.uk/englandm.php), one `E0.csv` per season. These include shots, shots on target, half-time scores, cards and, from 2002-03, Bet365 odds.
 - **The current season:** [open-matchday](https://github.com/oladeeayo/open-matchday), which has the same match statistics but no odds.
 
-The files belong to their providers, so they are cached in `data/cache/` and kept out of git. `match_analysis.py` checks that every completed season has 380 matches between 20 clubs, with each pair meeting home and away, and stops with an error otherwise.
+The files belong to their providers, so they are cached in `data/cache/` and kept out of git. `manifest.json` records each cached file's source URL and SHA-256 hash; it records the download timestamp for files downloaded by this version. `match_analysis.py` checks that each completed season is a complete double round robin (all 380 directed home/away pairs, 38 appearances per club) and checks current data for duplicates and impossible totals.
 
-**A trap the notebook explains:** from 2013-14 the data counts shots on target more strictly (about 7 per club per match before, about 4.5 after, while goals stay flat). Shares such as "United's share of the shots on target" are unaffected, but conversion, save rate and PDO are only compared with the league average of the same season.
+**A measurement break the notebook checks:** from 2013-14 the feed shows a sharp fall in reported shots on target per club per match while goals stay fairly steady. Same-match shares are less exposed to a league-wide shift, but are not guaranteed unaffected if shot types are reclassified differently. The notebook now compares total-shot share with shots-on-target share, reports a season-cluster bootstrap interval, and tests the association on later completed seasons held out from fitting. These are robustness checks, not causal estimates; the bootstrap resamples seasons, not clubs.
+
+For the opponent split, the notebook now groups matches by each opponent's finish in that season's top six rather than using a fixed historical "big six" list. This is an ex-post descriptive grouping, not a pre-match strength measure.
+
+## Optional data to investigate causes
+
+The notebook can read provider exports from `data/enrichment/` when present. The files use normalized CSV schemas so xG models and reporting coverage remain explicit. In every file `season` is the start year (2024 for 2024-25), and club names are mapped to the match data's spelling (for example "Manchester United" becomes "Man United"). A total with nothing reported, such as a fee or missed days, stays empty rather than becoming 0:
+
+- `xg_team_matches.csv`: `season,team,match_date,xg_for,xg_against,source_model`; one row per club per match. The public [Understat xG archive](https://www.xgtables.io/understat-data/) covers completed Premier League seasons from 2014-15 onward; it does not provide a downloadable 2026-27 file. xG is model-dependent and should not be spliced into the 2000-13 shot series as if definitions match.
+- `injuries.csv`: `season,team,player,days_missed,matches_missed,source`; only explicitly reported absence totals. Injury histories are incomplete and inconsistently reported, so these totals are lower-bound indicators, not full availability.
+- `transfers.csv`: `season,team,direction,fee_eur_m`; only known reported fees are numeric. A public [Transfermarkt-sourced historical transfer file](https://github.com/ewenme/transfers) exists from 1992-93, but its fee fields are incomplete and estimated; use fee coverage alongside totals.
+- `player_appearances.csv`: `season,team,player,minutes`; use it to calculate adjacent-season minutes-share overlap as a squad-continuity measure. It is not the same as roster retention. A player-appearance export should include substitutes and be from one consistent provider.
+
+`performance_enrichment.py` validates these inputs and produces xG per match, reported missed time, known-fee totals, and adjacent-season minutes-share overlap. The notebook checks for these files and prints United's summaries when available. No enrichment files are committed yet: the environment could not resolve external raw-data hosts, so this revision does not invent or silently substitute values. Add licensed/provider-compatible exports to `data/enrichment/` and re-run the notebook to test the continuity, availability, recruitment, and chance-quality hypotheses.
 
 **New season:** when 2026-27 finishes, change `CURRENT_SEASON` in `match_analysis.py` to 2027 and re-run the notebook.
 
@@ -88,10 +103,12 @@ uv run pytest man_utd
 The tests run offline in about two seconds.
 
 - `test_man_utd_analysis.py` runs on the real CSV. It checks loading and the 42-to-38 game scaling, the era split, and that the era figures quoted in `man_utd_findings.md` still match the data. It also checks that broken copies of the CSV are rejected, and that the chart is written.
-- `test_match_analysis.py` runs on small hand-made matches and a fake download. It checks name fixes, caching, rows with extra fields, rejection of incomplete seasons, the per-club statistics, manager dates, and the league-relative rates.
+- `test_match_analysis.py` runs on small hand-made matches and a fake download. It checks name fixes, caching and the cache manifest, rows with extra fields, rejection of incomplete or impossible seasons, the per-club statistics, manager dates, opponent finishes, the league-relative rates, and the bootstrap and later-season holdout checks.
+- `test_performance_enrichment.py` checks the optional xG, transfer, injury and player-minutes summaries: bad rows are rejected, missing values never turn into zeros, provider club names are matched, and squad continuity only compares consecutive seasons.
 
 ## Sources
 
 - Season records: <https://www.unitedhistory.co.uk/manchester-united-season-stats.html>
 - Match data: <https://www.football-data.co.uk/> and <https://github.com/oladeeayo/open-matchday>
+- Optional xG and transfer input references: <https://www.xgtables.io/understat-data/> and <https://github.com/ewenme/transfers>
 - Further sources for the write-up are listed at the end of [`man_utd_findings.md`](man_utd_findings.md).
