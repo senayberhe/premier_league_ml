@@ -8,29 +8,34 @@ For the deeper question of **why** United are falling and **how they could get b
 
 ## What's in this folder
 
-| File | What it is |
-| --- | --- |
-| `man_utd_analysis.py` | Loads and checks the season table, compares the two eras, and draws the trend chart. |
-| `data/man_utd_premier_league_seasons.csv` | United's league record, one row per completed season, 1992-93 to 2025-26. |
-| `man_utd_findings.md` | Write-up of what the numbers show. |
-| `man_utd_trends.png` | Points per 38 games, goals per match and league finish by season. The script redraws it. |
-| `test_man_utd_analysis.py` | Automated tests (see [Testing](#testing)). |
-| `man_utd_deep_dive.ipynb` | The match-level deep dive: why United fell and what it would take to get back. |
-| `match_analysis.py` | Downloads, checks and summarises the match data the notebook uses. |
-| `performance_enrichment.py` | Validates and summarizes optional xG, injury, transfer, and player-minutes CSV inputs. |
-| `test_match_analysis.py` | Offline tests for `match_analysis.py`. |
-| `test_performance_enrichment.py` | Offline tests for `performance_enrichment.py`. |
-| `data/cache/` | The downloaded match files. Created on first run and not committed (see [Match data](#match-data-for-the-deep-dive)). |
+```
+man_utd/
+├── README.md                  this guide
+├── man_utd_findings.md        write-up of the season-table analysis
+├── man_utd_deep_dive.ipynb    the match-level deep dive: why United fell, how they get back
+├── analysis/                  the Python code
+│   ├── man_utd_analysis.py        season table: checks, era comparison, trend chart
+│   ├── match_analysis.py          match data: download, checks, per-club statistics
+│   └── performance_enrichment.py  xG, player minutes, transfers and injuries
+├── tests/                     automated tests for each module (see Testing)
+├── images/                    every chart as a PNG, redrawn by the script and the notebook
+└── data/
+    ├── man_utd_premier_league_seasons.csv   United's league record, 1992-93 to 2025-26
+    ├── cache/                 downloaded provider files (not in git)
+    └── enrichment/            built xG, minutes, transfer and injury files (not in git)
+```
+
+The notebook's charts are numbered in `images/` in the order they appear (`01_form_by_manager.png` to `17_injury_days_missed.png`), so you can use them without opening the notebook.
 
 ## Run it
 
 From the project folder (see the [project README](../README.md) for installing with `uv`):
 
 ```bash
-uv run python man_utd/man_utd_analysis.py
+uv run python man_utd/analysis/man_utd_analysis.py
 ```
 
-This prints the era comparison and the season record, and redraws `man_utd_trends.png`. The script finds its data and chart next to itself, so it works from any folder.
+This prints the era comparison and the season record, and redraws `images/man_utd_trends.png`. The script finds the data and images folders from its own location, so it works from any folder.
 
 To run the deep-dive notebook from the start, open it in VS Code or Jupyter and choose **Run All**, or from the project folder:
 
@@ -52,7 +57,7 @@ The first run downloads about 27 seasons of match files (a few MB) and takes a m
 | Goals scored per match | 2.01 | 1.59 |
 | Goals conceded per match | 0.87 | 1.15 |
 
-The first three seasons had 42 games, so the eras are compared per match, or as points over 38 games, rather than by raw totals. `test_man_utd_analysis.py` checks that the figures quoted in the findings still match the data.
+The first three seasons had 42 games, so the eras are compared per match, or as points over 38 games, rather than by raw totals. `tests/test_man_utd_analysis.py` checks that the figures quoted in the findings still match the data.
 
 ## About the data
 
@@ -83,31 +88,33 @@ For the opponent split, the notebook now groups matches by each opponent's finis
 
 ## Extra data: xG, squad continuity and transfers
 
-Three of the four inputs below are built from free public sources the first time the notebook runs (or with `uv run python man_utd/performance_enrichment.py`), in about 30 seconds:
+All four inputs below are built from free public sources the first time the notebook runs (or with `uv run python man_utd/analysis/performance_enrichment.py`), in about a minute:
 
 | File | Built from | Covers |
 | --- | --- | --- |
 | `xg_team_matches.csv` | [Understat](https://understat.com/) xG, via the [xgtables.io archive](https://www.xgtables.io/understat-data/) | completed seasons 2017-18 to 2025-26 |
 | `player_appearances.csv` | the same archive: league minutes per player | 2017-18 to 2025-26 |
 | `transfers.csv` | Transfermarkt fees collected by [ewenme/transfers](https://github.com/ewenme/transfers) | 2000-01 to 2022-23 (the collection stops there) |
-| `injuries.csv` | not built: no free source has consistent coverage | — |
+| `injuries.csv` | Transfermarkt injury histories collected by [salimt/football-datasets](https://github.com/salimt/football-datasets) | 2017-18 to 2025-26 (built after the player minutes) |
 
 Before anything is saved, each file is checked against the match data: every archived season must have 380 matches, every club name must match a club in that season, and the archive's 3,420 matches line up with the match data with identical scores. Raw downloads are cached in `data/cache/enrichment/`, and both folders are kept out of git because the data belongs to its providers. Credit Understat when publishing work built on the xG figures.
 
 How the sources are converted: xG uses the figure Understat published for each match (falling back to the archive's own sum of shot xG). Player names carry Understat's player id so two players with the same name stay apart. Transfers leave out loans, loan fees and returns from loan; "free transfer" counts as a known fee of 0, and "-" or "?" as unknown. Academy players promoted to the first team appear as transfers in with no fee.
+
+How injuries are matched to clubs: the injury file names Transfermarkt players but not their clubs. Each player's name is matched (ignoring accents and punctuation) to the club he played league minutes for that season in the Understat minutes. To keep namesakes apart, a name shared by several Transfermarkt players is used only when one of them is clearly the most valuable (at least €5m at his peak and five times the next); otherwise it is dropped. Players who changed club mid-season or never played a league minute that season are also left out, and a spell listed twice with different lengths keeps only the longest record. About 92% of Premier League player-seasons can be matched, so the totals are a **lower bound**. Spot checks against widely reported injuries (Van Dijk's 2020 ACL, De Bruyne's 2023 hamstring, Rodri's 2024 ACL, Lisandro Martínez's 2025 ACL) match.
 
 Existing files are never overwritten, so you can replace any of them with another provider's export in the same columns:
 
 The notebook can read provider exports from `data/enrichment/` when present. The files use normalized CSV schemas so xG models and reporting coverage remain explicit. In every file `season` is the start year (2024 for 2024-25), and club names are mapped to the match data's spelling (for example "Manchester United" becomes "Man United"). A total with nothing reported, such as a fee or missed days, stays empty rather than becoming 0:
 
 - `xg_team_matches.csv`: `season,team,match_date,xg_for,xg_against,source_model`; one row per club per match. The [xgtables.io archive](https://www.xgtables.io/understat-data/) covers completed Premier League seasons from 2017-18; it has no 2026-27 file, and its current-season figures use a different model. xG is model-dependent and should not be spliced into the 2000-13 shot series as if definitions match.
-- `injuries.csv`: `season,team,player,days_missed,matches_missed,source`; only explicitly reported absence totals. Injury histories are incomplete and inconsistently reported, so these totals are lower-bound indicators, not full availability.
+- `injuries.csv`: `season,team,player,days_missed,matches_missed,source`; the built file also has `injury` and `from_date`. Only explicitly reported absences. Injury histories are incomplete and inconsistently reported, so these totals are lower-bound indicators, not full availability.
 - `transfers.csv`: `season,team,direction,fee_eur_m`; only known reported fees are numeric. A public [Transfermarkt-sourced historical transfer file](https://github.com/ewenme/transfers) exists from 1992-93, but its fee fields are incomplete and estimated; use fee coverage alongside totals.
 - `player_appearances.csv`: `season,team,player,minutes`; use it to calculate adjacent-season minutes-share overlap as a squad-continuity measure. It is not the same as roster retention. A player-appearance export should include substitutes and be from one consistent provider.
 
-`performance_enrichment.py` validates these inputs and produces xG per match, reported missed time, known-fee totals, and adjacent-season minutes-share overlap. The notebook builds what it can, then charts United's xG against the top four and shows squad continuity and transfer tables. Injuries stay out until a provider export is added; the notebook says so rather than inventing values.
+`performance_enrichment.py` validates these inputs and produces xG per match, reported missed time, known-fee totals, and adjacent-season minutes-share overlap. The notebook builds the files, charts United's xG and reported injury days against the league and the top four, and shows squad continuity, transfer and longest-injury tables.
 
-**New season:** when 2026-27 finishes, change `CURRENT_SEASON` in `match_analysis.py` to 2027 and re-run the notebook.
+**New season:** when 2026-27 finishes, change `CURRENT_SEASON` in `analysis/match_analysis.py` to 2027 and re-run the notebook.
 
 ## Testing
 
@@ -117,13 +124,14 @@ uv run pytest man_utd
 
 The tests run offline in about two seconds.
 
-- `test_man_utd_analysis.py` runs on the real CSV. It checks loading and the 42-to-38 game scaling, the era split, and that the era figures quoted in `man_utd_findings.md` still match the data. It also checks that broken copies of the CSV are rejected, and that the chart is written.
-- `test_match_analysis.py` runs on small hand-made matches and a fake download. It checks name fixes, caching and the cache manifest, rows with extra fields, rejection of incomplete or impossible seasons, the per-club statistics, manager dates, opponent finishes, the league-relative rates, and the bootstrap and later-season holdout checks.
-- `test_performance_enrichment.py` checks the optional xG, transfer, injury and player-minutes summaries: bad rows are rejected, missing values never turn into zeros, provider club names are matched, and squad continuity only compares consecutive seasons.
+- `tests/test_man_utd_analysis.py` runs on the real CSV. It checks loading and the 42-to-38 game scaling, the era split, and that the era figures quoted in `man_utd_findings.md` still match the data. It also checks that broken copies of the CSV are rejected, and that the chart is written.
+- `tests/test_match_analysis.py` runs on small hand-made matches and a fake download. It checks name fixes, caching and the cache manifest, rows with extra fields, rejection of incomplete or impossible seasons, the download user agent, the per-club statistics, manager dates, opponent finishes, the league-relative rates, and the bootstrap and later-season holdout checks.
+- `tests/test_performance_enrichment.py` checks the xG, transfer, injury and player-minutes builders and summaries: bad rows are rejected, missing values never turn into zeros, provider club and player names are matched, namesakes are left out unless one clearly stands out, injuries go to the right club, and squad continuity only compares consecutive seasons.
 
 ## Sources
 
 - Season records: <https://www.unitedhistory.co.uk/manchester-united-season-stats.html>
 - Match data: <https://www.football-data.co.uk/> and <https://github.com/oladeeayo/open-matchday>
-- Optional xG and transfer input references: <https://www.xgtables.io/understat-data/> and <https://github.com/ewenme/transfers>
+- xG and player minutes: Understat via <https://www.xgtables.io/understat-data/>
+- Transfers: <https://github.com/ewenme/transfers>; injuries: <https://github.com/salimt/football-datasets> (both collected from Transfermarkt)
 - Further sources for the write-up are listed at the end of [`man_utd_findings.md`](man_utd_findings.md).

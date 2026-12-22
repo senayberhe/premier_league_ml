@@ -12,7 +12,7 @@ A complete educational project that estimates Premier League championship probab
 | `synthetic_demo.py` | Runs the whole pipeline offline on 20 fictional clubs. |
 | `Premier_League_ML_Lesson.ipynb` | Step-by-step lesson notebook built on the synthetic data. |
 | `test_predictor.py` | Automated tests for the forecast (see [Testing](#testing)). |
-| `man_utd/` | The Manchester United analysis, with its own [README](man_utd/README.md): script, season data, findings, chart and tests. |
+| `man_utd/` | The Manchester United analysis, with its own [README](man_utd/README.md): deep-dive notebook, findings, code, tests, charts and data. |
 
 ## Quick start (Mac, Windows, Linux)
 
@@ -78,7 +78,7 @@ Open `Premier_League_ML_Lesson.ipynb` in VS Code and pick the project's `.venv` 
 A season-by-season look at Manchester United in the Premier League, comparing Ferguson's era (through 2012-13) with the seasons since. Everything for it, including how to run it and where the data comes from, is in [`man_utd/README.md`](man_utd/README.md). Quick start:
 
 ```bash
-uv run python man_utd/man_utd_analysis.py
+uv run python man_utd/analysis/man_utd_analysis.py
 ```
 
 ## Testing
@@ -90,7 +90,7 @@ uv run pytest -q
 All tests run offline, in about 20 seconds.
 
 - `test_predictor.py` checks the match probabilities, points table, schedule handling, the absence of look-ahead in features, goal-model training, the season simulation (fixed, path-dependent and classifier-driven), tiebreakers and point deductions, every model (Dixon–Coles, hierarchical, logistic, XGBoost, CatBoost), the extra features, and both backtests (including that every model trains only on results up to its cutoff), using synthetic data.
-- `man_utd/test_man_utd_analysis.py` runs on the real United CSV; see [`man_utd/README.md`](man_utd/README.md#testing).
+- `man_utd/tests/` holds the Manchester United tests; see [`man_utd/README.md`](man_utd/README.md#testing).
 
 The real-data forecast is tested end to end with the download replaced by synthetic data. The download itself, and the live data sources, are not tested.
 
