@@ -182,3 +182,85 @@ def test_benchmarks_average_by_finishing_position():
     assert np.isclose(table.loc["Champions", "sot_share"], 0.7)
     assert np.isclose(table.loc["Top four", "sot_share"], 0.6)
     assert np.isclose(table.loc["8th-12th", "sot_share"], 0.45)
+
+
+def test_season_with_a_club_playing_itself_is_rejected():
+    matches = ma._standardize(pd.read_csv(pd.io.common.BytesIO(history_csv(2010))),
+                              ma.HISTORY_COLUMNS, 2010, dayfirst=True, format="mixed")
+    matches.loc[0, "away"] = matches.loc[0, "home"]
+    with pytest.raises(ValueError, match="incomplete"):
+        ma.check_season(matches, 2010)
+
+
+def current_season(rows):
+    return pd.DataFrame(rows, columns=["home", "away"])
+
+
+def test_current_season_check_accepts_a_partial_season():
+    ma.check_current_season(current_season([("A", "B"), ("C", "D"), ("B", "A")]), 2026)
+
+
+@pytest.mark.parametrize("rows", [
+    [("A", "B"), ("A", "B")],  # the same fixture twice
+    [("A", "A")],              # a club playing itself
+])
+def test_current_season_check_rejects_impossible_fixtures(rows):
+    with pytest.raises(ValueError, match="inconsistent"):
+        ma.check_current_season(current_season(rows), 2026)
+
+
+def test_cache_manifest_records_source_and_hash(fake_download, tmp_path):
+    import hashlib
+    import json
+    ma.load_matches(2002, 2003, cache_dir=tmp_path)
+    manifest = json.loads((tmp_path / "manifest.json").read_text())
+    entry = manifest["E0_0203.csv"]
+    assert entry["source_url"].endswith("/0203/E0.csv")
+    assert entry["sha256"] == hashlib.sha256((tmp_path / "E0_0203.csv").read_bytes()).hexdigest()
+    assert entry["downloaded_at_utc"] is not None
+
+
+def test_opponents_are_tagged_with_their_finish():
+    tm = ma.team_matches(two_matches())
+    tagged = ma.tag_opponent_finish(tm, ma.season_table(tm)).set_index(["team", "venue"])
+    # United finished 1st and Liverpool 2nd, so each played a top-six finisher.
+    assert tagged.loc[("Liverpool", "away"), "opponent_position"] == 1
+    assert tagged.top_six_finisher.all()
+
+
+def test_untagged_opponents_are_an_error():
+    tm = ma.team_matches(two_matches())
+    seasons = ma.season_table(tm)
+    with pytest.raises(ValueError, match="no season position"):
+        ma.tag_opponent_finish(tm, seasons[seasons.team != "Liverpool"])
+
+
+def line_data(noise=0.0):
+    rng = np.random.default_rng(0)
+    rows = []
+    for season in range(2013, 2023):
+        share = rng.uniform(0.3, 0.7, 20)
+        rows.append(pd.DataFrame({"season": season, "sot_share": share,
+                                  "ppg": 4 * share - 0.7 + rng.normal(0, noise, 20)}))
+    return pd.concat(rows, ignore_index=True)
+
+
+def test_bootstrap_interval_contains_the_true_slope():
+    low, high = ma.bootstrap_slope_by_season(line_data(noise=0.2), "sot_share", n_boot=300)
+    assert low < 4 < high and high - low < 1
+
+
+def test_bootstrap_needs_several_seasons():
+    with pytest.raises(ValueError, match="two seasons"):
+        ma.bootstrap_slope_by_season(line_data().query("season == 2013"), "sot_share")
+    with pytest.raises(ValueError, match="positive"):
+        ma.bootstrap_slope_by_season(line_data(), "sot_share", n_boot=0)
+
+
+def test_temporal_holdout_scores_only_later_seasons():
+    result = ma.temporal_holdout(line_data(), "sot_share", train_start=2013, train_end=2017)
+    assert (result["train_seasons"], result["test_seasons"]) == (5, 5)
+    assert result["test_team_seasons"] == 100
+    assert np.isclose(result["test_r2"], 1) and result["test_mae"] < 1e-9 < result["baseline_mae"]
+    with pytest.raises(ValueError, match="empty"):
+        ma.temporal_holdout(line_data(), "sot_share", train_end=2030)

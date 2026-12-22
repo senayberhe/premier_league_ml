@@ -11,6 +11,9 @@ compare results with what bookmakers expected before each match.
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
+import hashlib
+import json
 from pathlib import Path
 import urllib.request
 
@@ -87,9 +90,27 @@ def _read_cached(url: str, path: Path, refresh: bool) -> pd.DataFrame:
     """Read a CSV from the cache, downloading it first if needed. The file is cached exactly
     as downloaded. Some football-data rows have more fields than the header (extra odds
     columns at the end); only those extra trailing fields are dropped, never a row."""
+    downloaded_at = None
     if refresh or not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(_download(url))
+        raw_bytes = _download(url)
+        path.write_bytes(raw_bytes)
+        downloaded_at = datetime.now(timezone.utc).isoformat()
+    raw_bytes = path.read_bytes()
+    manifest_path = path.parent / "manifest.json"
+    try:
+        manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
+    except (OSError, json.JSONDecodeError):
+        manifest = {}
+    previous = manifest.get(path.name, {})
+    manifest[path.name] = {
+        "source_url": url,
+        "sha256": hashlib.sha256(raw_bytes).hexdigest(),
+        "downloaded_at_utc": downloaded_at or previous.get("downloaded_at_utc"),
+        "first_seen_at_utc": previous.get("first_seen_at_utc") or datetime.now(timezone.utc).isoformat(),
+        "last_read_at_utc": datetime.now(timezone.utc).isoformat(),
+    }
+    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     header = pd.read_csv(path, encoding="latin-1", nrows=0).columns
     return pd.read_csv(path, encoding="latin-1", engine="python",
                        on_bad_lines=lambda fields: fields[:len(header)])
@@ -114,8 +135,22 @@ def check_season(season_matches: pd.DataFrame, season: int) -> None:
     """A completed season must be a 20-club, 380-match double round robin."""
     clubs = set(season_matches.home) | set(season_matches.away)
     pairs = set(zip(season_matches.home, season_matches.away))
-    if len(season_matches) != 380 or len(clubs) != 20 or len(pairs) != 380:
+    expected_pairs = {(home, away) for home in clubs for away in clubs if home != away}
+    appearances = pd.concat([season_matches.home, season_matches.away]).value_counts()
+    if (len(season_matches) != 380 or len(clubs) != 20 or len(pairs) != 380
+            or pairs != expected_pairs or not appearances.eq(38).all()):
         raise ValueError(f"Season {season_label(season)} is incomplete or inconsistent: "
+                         f"{len(season_matches)} matches, {len(clubs)} clubs.")
+
+
+def check_current_season(season_matches: pd.DataFrame, season: int) -> None:
+    """Check an in-progress season for impossible clubs, duplicate fixtures, or over-play."""
+    clubs = set(season_matches.home) | set(season_matches.away)
+    pairs = list(zip(season_matches.home, season_matches.away))
+    appearances = pd.concat([season_matches.home, season_matches.away]).value_counts()
+    if (len(season_matches) > 380 or len(clubs) > 20 or any(h == a for h, a in pairs)
+            or len(set(pairs)) != len(pairs) or not appearances.le(38).all()):
+        raise ValueError(f"Current season {season_label(season)} contains inconsistent fixtures: "
                          f"{len(season_matches)} matches, {len(clubs)} clubs.")
 
 
@@ -141,7 +176,9 @@ def load_matches(first: int = FIRST_SEASON, current: int | None = CURRENT_SEASON
         code = season_code(current)
         raw = _read_cached(CURRENT_URL.format(code=code), cache_dir / f"results_{code}.csv",
                            refresh=refresh_current)
-        parts.append(_standardize(raw, CURRENT_COLUMNS, current))
+        current_matches = _standardize(raw, CURRENT_COLUMNS, current)
+        check_current_season(current_matches, current)
+        parts.append(current_matches)
     matches = pd.concat(parts, ignore_index=True)
     return matches.sort_values(["date", "home"]).reset_index(drop=True)
 
@@ -211,7 +248,7 @@ def add_rates(table: pd.DataFrame) -> pd.DataFrame:
     t["sot_against_per_game"] = t.sot_against / t.played
     t["conversion"] = ratio(t.gf, t.sot)              # goals per shot on target
     t["save_rate"] = 1 - ratio(t.ga, t.sot_against)   # share of shots on target saved
-    t["pdo"] = 100 * (t.conversion + t.save_rate)    # about 100 on average: luck gauge
+    t["pdo"] = 100 * (t.conversion + t.save_rate)    # descriptive combined shooting/save ratio
     t["market_ppg"] = ratio(t.market_points, t.market_played)
     t["points_vs_market"] = t.ppg - t.market_ppg
     return t
@@ -249,6 +286,17 @@ def season_table(tm: pd.DataFrame) -> pd.DataFrame:
     return table.reset_index(drop=True)
 
 
+def tag_opponent_finish(tm: pd.DataFrame, seasons: pd.DataFrame) -> pd.DataFrame:
+    """Tag opponents by their finish in the same season for retrospective comparisons."""
+    positions = seasons[["season", "team", "position"]].rename(
+        columns={"team": "opponent", "position": "opponent_position"})
+    tagged = tm.merge(positions, on=["season", "opponent"], how="left", validate="many_to_one")
+    if tagged.opponent_position.isna().any():
+        raise ValueError("Some opponents have no season position")
+    tagged["top_six_finisher"] = tagged.opponent_position <= 6
+    return tagged
+
+
 def united_matches(tm: pd.DataFrame) -> pd.DataFrame:
     """United's matches, each tagged with the manager and with the Ferguson/after split."""
     united = tm.loc[tm.team == UNITED].copy()
@@ -283,8 +331,8 @@ def game_state_outcomes(tm: pd.DataFrame, by) -> pd.DataFrame:
 
 def persistence(seasons: pd.DataFrame, metrics: list[str]) -> pd.Series:
     """How well a club's metric in one season predicts the same metric the next season:
-    the correlation between consecutive seasons of the same club. Skill repeats; luck
-    doesn't."""
+    the correlation between consecutive seasons of the same club. This measures
+    persistence, not whether a metric represents skill or luck."""
     nxt = seasons[["season", "team", *metrics]].copy()
     nxt["season"] -= 1
     pairs = seasons.merge(nxt, on=["season", "team"], suffixes=("", "_next"))
@@ -292,11 +340,56 @@ def persistence(seasons: pd.DataFrame, metrics: list[str]) -> pd.Series:
 
 
 def fit_line(x: pd.Series, y: pd.Series) -> dict:
-    """Least-squares line y = slope * x + intercept, with R squared."""
+    """Descriptive least-squares association y = slope * x + intercept, with in-sample R²."""
     slope, intercept = np.polyfit(x, y, 1)
     fitted = slope * x + intercept
     r2 = 1 - np.sum((y - fitted) ** 2) / np.sum((y - y.mean()) ** 2)
     return {"slope": float(slope), "intercept": float(intercept), "r2": float(r2)}
+
+
+def bootstrap_slope_by_season(frame: pd.DataFrame, feature: str, target: str = "ppg",
+                              season: str = "season", n_boot: int = 2000,
+                              seed: int = 42) -> tuple[float, float]:
+    """Cluster-bootstrap a descriptive slope by resampling whole seasons."""
+    if n_boot <= 0:
+        raise ValueError("n_boot must be positive")
+    groups = [group for _, group in frame.groupby(season, sort=True)]
+    if len(groups) < 2:
+        raise ValueError("At least two seasons are required for a cluster bootstrap")
+    rng = np.random.default_rng(seed)
+    slopes = np.empty(n_boot)
+    for i in range(n_boot):
+        sample = rng.integers(0, len(groups), size=len(groups))
+        boot = pd.concat([groups[j] for j in sample], ignore_index=True)
+        slopes[i] = fit_line(boot[feature], boot[target])["slope"]
+    return tuple(np.percentile(slopes, [2.5, 97.5]).astype(float))
+
+
+def temporal_holdout(frame: pd.DataFrame, feature: str, train_start: int = 2013,
+                     train_end: int = 2017, target: str = "ppg") -> dict:
+    """Hold out later completed seasons to check whether a season-level association travels.
+
+    This evaluates full-season team metrics against full-season points, so it is a
+    robustness diagnostic, not a prospective match forecast or causal estimate.
+    """
+    train = frame.loc[frame.season.between(train_start, train_end)].dropna(
+        subset=[feature, target])
+    test = frame.loc[frame.season > train_end].dropna(subset=[feature, target])
+    if train.empty or test.empty:
+        raise ValueError("The requested temporal holdout has an empty train or test period")
+    line = fit_line(train[feature], train[target])
+    prediction = line["slope"] * test[feature] + line["intercept"]
+    baseline = np.full(len(test), train[target].mean())
+    denominator = np.square(test[target] - test[target].mean()).sum()
+    return {
+        "train_seasons": int(train.season.nunique()),
+        "test_seasons": int(test.season.nunique()),
+        "test_team_seasons": int(len(test)),
+        "train_r2": line["r2"],
+        "test_r2": float(1 - np.square(test[target] - prediction).sum() / denominator),
+        "test_mae": float(np.abs(test[target] - prediction).mean()),
+        "baseline_mae": float(np.abs(test[target] - baseline).mean()),
+    }
 
 
 def needed_x(line: dict, target_y: float) -> float:
@@ -315,7 +408,8 @@ def benchmarks(seasons: pd.DataFrame, metrics: list[str]) -> pd.DataFrame:
 # Shots on target were counted more generously before 2013-14: league-wide they fall from
 # about 7.1 to 4.5 per club per match that summer while goals stay flat. Rates built on
 # them (conversion, save rate, PDO) are only comparable within a season, so compare them
-# with that season's league average. Shares (one club's part of a match) are unaffected.
+# with that season's league average. Shares are less exposed to league-wide shifts, but
+# can still move if a definition change affects teams' shot mixes differently.
 SOT_DEFINITION_CHANGE = 2013
 RELATIVE_METRICS = ["conversion", "save_rate", "pdo"]
 
@@ -338,5 +432,5 @@ def add_league_relative(seasons: pd.DataFrame, tm: pd.DataFrame,
 
 
 def expected_ppg_from_control(seasons: pd.DataFrame, line: dict) -> pd.Series:
-    """Points per game a club's share of shots on target usually earns (from a fitted line)."""
+    """Descriptive line reference for PPG at a given share of shots on target."""
     return line["slope"] * seasons.sot_share + line["intercept"]
