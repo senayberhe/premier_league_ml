@@ -334,16 +334,24 @@ def origin_cutoff(season_results: pd.DataFrame, matchweek: int) -> pd.Timestamp:
     return dates.iloc[n_played - 1].normalize()
 
 
-def season_champion(season_results: pd.DataFrame) -> str:
-    """Champion of a completed season by points, then goal difference, then goals scored."""
+def season_champion(season_results: pd.DataFrame,
+                    deductions: dict[str, int] | None = None) -> str:
+    """Champion of a completed season under Rule C.17, after any points deductions."""
     teams = sorted(set(season_results.home) | set(season_results.away))
-    table = current_standings(season_results, teams)
-    table["gd"] = table["gf"] - table["ga"]
-    ranked = table.sort_values(["points", "gd", "gf"], ascending=False)
-    if (ranked.iloc[0][["points", "gd", "gf"]] == ranked.iloc[1][["points", "gd", "gf"]]).all():
-        warnings.warn(f"Top two clubs are level on points, GD and GF; "
-                      f"picking {ranked.index[0]} as champion.")
-    return str(ranked.index[0])
+    table = current_standings(season_results, teams, deductions)
+    idx = {team: i for i, team in enumerate(teams)}
+    results = {(idx[r.home], idx[r.away]): (int(r.hg), int(r.ag))
+               for r in season_results.itertuples(index=False)}
+    points, gf = table["points"].to_numpy()[None, :], table["gf"].to_numpy()[None, :]
+    gd = gf - table["ga"].to_numpy()[None, :]
+    order, _ = rank_tables(points, gd, gf, np.zeros(points.shape),
+                                      lambda s, h, a: results.get((h, a)))
+    first, second = order[0, -1], order[0, -2]
+    if (points[0, first], gd[0, first], gf[0, first]) == (
+            points[0, second], gd[0, second], gf[0, second]):
+        warnings.warn(f"{teams[first]} and {teams[second]} are level on points, GD and GF; "
+                      "the title is decided by head-to-head (or a play-off if still level).")
+    return teams[first]
 
 
 def forecast_from_origin(results: pd.DataFrame, season: int, matchweek: int,
@@ -379,10 +387,13 @@ def forecast_from_origin(results: pd.DataFrame, season: int, matchweek: int,
     base_h = np.full(len(future), history.hg.mean())
     base_a = np.full(len(future), history.ag.mean())
 
-    standings = current_standings(played, teams)
+    # Only deductions announced by the cutoff; the real final table uses them all.
+    standings = current_standings(played, teams, deductions_as_of(season, cutoff))
     # The same seed for both runs, so differences come from the forecasts, not the dice.
-    model_sim = simulate_league(teams, standings, future, lh, la, n_sims=n_sims, seed=seed)
-    base_sim = simulate_league(teams, standings, future, base_h, base_a, n_sims=n_sims, seed=seed)
+    model_sim = simulate_league(teams, standings, future, lh, la, n_sims=n_sims, seed=seed,
+                                played=played)
+    base_sim = simulate_league(teams, standings, future, base_h, base_a, n_sims=n_sims,
+                               seed=seed, played=played)
 
     matches = future[["season", "date", "home", "away", "hg", "ag"]].copy()
     matches["matchweek"] = matchweek
@@ -399,7 +410,8 @@ def forecast_from_origin(results: pd.DataFrame, season: int, matchweek: int,
     title["matchweek"] = matchweek
     title["cutoff"] = cutoff
     title["played"] = len(played)
-    title["champion"] = title["team"] == season_champion(season_games)
+    title["champion"] = title["team"] == season_champion(season_games, deductions_as_of(season))
+    title["tiebreak_changed_champion"] = model_sim.attrs["tiebreak_changed_champion"]
     return matches, title
 
 
@@ -465,6 +477,8 @@ def title_scores(title: pd.DataFrame, n_sims: int) -> pd.DataFrame:
         is_champ = group["champion"].to_numpy()
         row = {"season": season, "matchweek": matchweek, "played": int(group["played"].iloc[0]),
                "champion": group.loc[group["champion"], "team"].iloc[0]}
+        if "tiebreak_changed_champion" in group:
+            row["tiebreak_changed_champion"] = float(group["tiebreak_changed_champion"].iloc[0])
         for prefix, column in (("", "title_probability"),
                                ("baseline_", "baseline_title_probability")):
             p = group[column].to_numpy()
@@ -534,11 +548,40 @@ def rolling_origin_report(results: pd.DataFrame, test_seasons: list[int],
     detail.columns = [f"MW{m}" for m in detail.columns]
     print("\nProbability the model gave the real champion, by season and origin")
     print(detail.round(3).to_string())
+    print(f"Head-to-head tiebreakers changed the simulated champion in "
+          f"{titles['tiebreak_changed_champion'].mean():.3%} of simulated seasons.")
     return matches, titles
 
 
-def current_standings(current: pd.DataFrame, teams: list[str]):
+# Points removed by the league, as (date announced, club, points removed) per season.
+# A reduction on appeal is a negative entry. Dated, so a backtest from an earlier cutoff
+# only knows about deductions that had been announced by then.
+POINT_DEDUCTIONS = {
+    2023: [
+        ("2023-11-17", "Everton", 10),       # PSR breach, 2021/22
+        ("2024-02-26", "Everton", -4),       # cut to 6 on appeal
+        ("2024-03-18", "Nott'm Forest", 4),  # PSR breach, 2022/23
+        ("2024-04-08", "Everton", 2),        # second PSR breach, 2022/23
+    ],
+}
+
+
+def deductions_as_of(season: int, cutoff=None) -> dict[str, int]:
+    """Points each club had been docked in a season by the cutoff (all of them if None)."""
+    totals: dict[str, int] = defaultdict(int)
+    for announced, team, points in POINT_DEDUCTIONS.get(season, []):
+        if cutoff is None or pd.Timestamp(announced) <= cutoff:
+            totals[team] += points
+    return {team: points for team, points in totals.items() if points}
+
+
+def current_standings(current: pd.DataFrame, teams: list[str],
+                      deductions: dict[str, int] | None = None):
     stats = {t: {"points": 0, "gf": 0, "ga": 0, "played": 0} for t in teams}
+    for team, points in (deductions or {}).items():
+        if team not in stats:
+            raise ValueError(f"Points deduction for a club not in this season: {team}")
+        stats[team]["points"] -= points
     for row in current.itertuples(index=False):
         h, a, hg, ag = row.home, row.away, int(row.hg), int(row.ag)
         if h not in stats or a not in stats:
@@ -616,10 +659,66 @@ def check_team_history(results: pd.DataFrame, teams: list[str], current_season: 
     return new_clubs
 
 
+def head_to_head(group: list[int], goals) -> tuple[dict[int, int], dict[int, int]]:
+    """Mini-league among tied clubs: points and away goals each earned in matches between them.
+
+    goals(home, away) returns that match's (home goals, away goals), or None if not played.
+    """
+    points = {t: 0 for t in group}
+    away_goals = {t: 0 for t in group}
+    for home in group:
+        for away in group:
+            result = goals(home, away) if home != away else None
+            if result is None:
+                continue
+            hg, ag = result
+            points[home] += 3 if hg > ag else (1 if hg == ag else 0)
+            points[away] += 3 if ag > hg else (1 if hg == ag else 0)
+            away_goals[away] += ag
+    return points, away_goals
+
+
+def rank_tables(points: np.ndarray, gd: np.ndarray, gf: np.ndarray, random_key: np.ndarray,
+                goals=None):
+    """Order clubs in each table (row) from last to first, by Premier League Rule C.17.
+
+    Points, goal difference, goals scored; then, only among clubs still level on all three,
+    head-to-head points and head-to-head away goals; then random, standing in for a play-off.
+    goals(table_row, home, away) gives a match result for the head-to-head step; without it,
+    that step is skipped. Returns (order, simple_order); simple_order skips head-to-head.
+    """
+    simple_order = np.lexsort((random_key, gf, gd, points), axis=1)
+    if goals is None:
+        return simple_order, simple_order
+    h2h_points = np.zeros_like(points)
+    h2h_away = np.zeros_like(points)
+    rows = np.arange(len(points))[:, None]
+    p, d, f = (x[rows, simple_order] for x in (points, gd, gf))
+    level = (p[:, 1:] == p[:, :-1]) & (d[:, 1:] == d[:, :-1]) & (f[:, 1:] == f[:, :-1])
+    # Exact ties are rare, so this Python loop only visits the few tables that have one.
+    for s in np.flatnonzero(level.any(axis=1)):
+        groups = defaultdict(list)
+        for t in range(points.shape[1]):
+            groups[(points[s, t], gd[s, t], gf[s, t])].append(t)
+        for group in groups.values():
+            if len(group) > 1:
+                pts, away = head_to_head(group, lambda h, a: goals(s, h, a))
+                for t in group:
+                    h2h_points[s, t], h2h_away[s, t] = pts[t], away[t]
+    order = np.lexsort((random_key, h2h_away, h2h_points, gf, gd, points), axis=1)
+    return order, simple_order
+
+
 def simulate_league(teams: list[str], standings: pd.DataFrame, future: pd.DataFrame,
                     lambdas_h: np.ndarray, lambdas_a: np.ndarray,
-                    n_sims: int = 10000, seed: int = 42):
-    """Vectorize independent scoreline draws across many simulated seasons."""
+                    n_sims: int = 10000, seed: int = 42, played: pd.DataFrame | None = None):
+    """Vectorize independent scoreline draws across many simulated seasons.
+
+    Pass the season's played matches as `played` to apply the head-to-head tiebreakers;
+    without them only points, goal difference and goals scored are used. The share of
+    simulated seasons whose champion the head-to-head step changed is stored in
+    output.attrs["tiebreak_changed_champion"].
+    """
     if n_sims <= 0:
         raise ValueError("n_sims must be positive")
     rng = np.random.default_rng(seed)
@@ -627,11 +726,14 @@ def simulate_league(teams: list[str], standings: pd.DataFrame, future: pd.DataFr
     points = np.tile(standings["points"].to_numpy(dtype=np.int32), (n_sims, 1))
     gf = np.tile(standings["gf"].to_numpy(dtype=np.int32), (n_sims, 1))
     ga = np.tile(standings["ga"].to_numpy(dtype=np.int32), (n_sims, 1))
+    future_hg = np.empty((len(future), n_sims), dtype=np.int16)
+    future_ag = np.empty((len(future), n_sims), dtype=np.int16)
 
     for k, row in enumerate(future.itertuples(index=False)):
         i, j = team_to_idx[row.home], team_to_idx[row.away]
         hg = rng.poisson(lambdas_h[k], size=n_sims)
         ag = rng.poisson(lambdas_a[k], size=n_sims)
+        future_hg[k], future_ag[k] = hg, ag
         draw = hg == ag
         points[:, i] += 3 * (hg > ag) + draw
         points[:, j] += 3 * (ag > hg) + draw
@@ -641,12 +743,23 @@ def simulate_league(teams: list[str], standings: pd.DataFrame, future: pd.DataFr
         ga[:, j] += hg
 
     gd = gf - ga
-    # Premier League tiebreakers used here: points, GD, GF.
-    # Rarer subsequent head-to-head/away-goals/playoff rules are not implemented.
-    # Break an exact three-way numerical tie randomly rather than alphabetically.
+    goals = None
+    if played is not None:
+        known = {(team_to_idx[r.home], team_to_idx[r.away]): (int(r.hg), int(r.ag))
+                 for r in played.itertuples(index=False)}
+        to_play = {(team_to_idx[r.home], team_to_idx[r.away]): k
+                   for k, r in enumerate(future.itertuples(index=False))}
+
+        def goals(s, home, away):
+            if (home, away) in known:
+                return known[(home, away)]
+            k = to_play.get((home, away))
+            return None if k is None else (future_hg[k, s], future_ag[k, s])
+
     random_last_key = rng.uniform(size=points.shape)
-    order = np.lexsort((random_last_key, gf, gd, points), axis=1)
+    order, simple_order = rank_tables(points, gd, gf, random_last_key, goals)
     champion_idx = order[:, -1]
+    changed = float(np.mean(champion_idx != simple_order[:, -1]))
     title_probability = np.bincount(champion_idx, minlength=len(teams)) / n_sims
     finish_position = np.empty_like(order)
     row_idx = np.arange(n_sims)[:, None]
@@ -661,7 +774,9 @@ def simulate_league(teams: list[str], standings: pd.DataFrame, future: pd.DataFr
         "current_points": standings.loc[teams, "points"].to_numpy(),
         "played": standings.loc[teams, "played"].to_numpy(),
     }).sort_values(["title_probability", "expected_final_points"], ascending=False)
-    return output.reset_index(drop=True)
+    output = output.reset_index(drop=True)
+    output.attrs["tiebreak_changed_champion"] = changed
+    return output
 
 
 def run(as_of: str, simulations: int, first_season: int, current_season: int,
@@ -684,7 +799,10 @@ def run(as_of: str, simulations: int, first_season: int, current_season: int,
         rolling_origin_report(completed_seasons, test_seasons, origin_matchweeks,
                               backtest_simulations)
     models = fit_goal_models(history)
-    standings = current_standings(current_played, teams)
+    deductions = deductions_as_of(current_season, cutoff)
+    if deductions:
+        print(f"Points deductions applied: {deductions}")
+    standings = current_standings(current_played, teams, deductions)
     fixture_features = pd.DataFrame([
         {"date": row.date, "home": row.home, "away": row.away,
          **ratings.features(row.home, row.away)}
@@ -695,7 +813,8 @@ def run(as_of: str, simulations: int, first_season: int, current_season: int,
         lh, la = np.array([]), np.array([])
     else:
         lh, la = predict_goals(models, fixture_features)
-    summary = simulate_league(teams, standings, future, lh, la, n_sims=simulations)
+    summary = simulate_league(teams, standings, future, lh, la, n_sims=simulations,
+                              played=current_played)
     print(f"\nCHAMPIONSHIP PROJECTIONS AS OF {cutoff.date()}")
     print(f"Completed matches: {len(current_played)}, remaining fixtures: {len(future)}")
     show = summary.copy()

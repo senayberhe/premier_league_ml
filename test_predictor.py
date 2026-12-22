@@ -1,10 +1,18 @@
 """Offline checks for goal probabilities, point accounting and source-independent logic."""
 import numpy as np
 import pandas as pd
+import pytest
 from premier_league_predictor import (
     LiveRatings, current_standings, result_probabilities, simulate_league,
     build_features, fit_goal_models, predict_goals,
 )
+
+
+@pytest.fixture(autouse=True)
+def no_real_point_deductions(monkeypatch):
+    """Synthetic seasons reuse real season numbers; keep the real deductions out of them."""
+    import premier_league_predictor as plp
+    monkeypatch.setattr(plp, "POINT_DEDUCTIONS", {})
 
 
 def test_probabilities():
@@ -339,3 +347,76 @@ def test_cli_origin_matchweeks_can_be_switched_off():
     assert build_parser().parse_args([]).origin_matchweeks == [0, 10, 20, 30]
     assert build_parser().parse_args(["--origin-matchweeks"]).origin_matchweeks == []
     assert build_parser().parse_args(["--origin-matchweeks", "5", "25"]).origin_matchweeks == [5, 25]
+
+
+def test_head_to_head_breaks_exact_tie_before_random():
+    """A and B both finish on 6 points, GD +2, 4 scored; A won their meeting, so A is champion."""
+    from premier_league_predictor import season_champion
+    games = pd.DataFrame([
+        {"home": "A", "away": "B", "hg": 2, "ag": 1},  # the head-to-head
+        {"home": "A", "away": "C", "hg": 2, "ag": 1},
+        {"home": "B", "away": "C", "hg": 2, "ag": 0},
+        {"home": "C", "away": "B", "hg": 0, "ag": 1},
+    ])
+    with pytest.warns(UserWarning, match="head-to-head"):
+        assert season_champion(games) == "A"
+
+
+def test_head_to_head_away_goals_after_head_to_head_points():
+    from premier_league_predictor import head_to_head
+    results = {(0, 1): (1, 1), (1, 0): (2, 2)}  # level on h2h points; club 0 scored 2 away
+    points, away = head_to_head([0, 1], lambda h, a: results.get((h, a)))
+    assert points == {0: 2, 1: 2}
+    assert away == {0: 2, 1: 1}
+
+
+def test_simulation_uses_head_to_head_and_reports_change():
+    """Two clubs, all games played, exactly level except the head-to-head result."""
+    teams = ["A", "B"]
+    played = pd.DataFrame([{"home": "A", "away": "B", "hg": 3, "ag": 1},
+                           {"home": "B", "away": "A", "hg": 2, "ag": 0}])  # h2h pts 3-3
+    standings = pd.DataFrame({"points": [3, 3], "gf": [3, 3], "ga": [3, 3],
+                              "played": [2, 2]}, index=teams)
+    none_left = pd.DataFrame(columns=["home", "away"])
+    # Level on h2h points too; B scored 1 away vs A's 0, so B wins on h2h away goals.
+    summary = simulate_league(teams, standings, none_left, np.array([]), np.array([]),
+                              n_sims=400, seed=1, played=played)
+    assert summary.iloc[0].team == "B" and summary.iloc[0].title_probability == 1.0
+    # Without head-to-head the champion is a coin flip, so the rule changed about half.
+    assert 0.3 < summary.attrs["tiebreak_changed_champion"] < 0.7
+    coin = simulate_league(teams, standings, none_left, np.array([]), np.array([]),
+                           n_sims=400, seed=1)
+    assert 0.3 < coin.title_probability.iloc[0] < 0.7
+    assert coin.attrs["tiebreak_changed_champion"] == 0.0
+
+
+def test_point_deductions_are_dated(monkeypatch):
+    import premier_league_predictor as plp
+    monkeypatch.setattr(plp, "POINT_DEDUCTIONS", {2023: [
+        ("2023-11-17", "Everton", 10), ("2024-02-26", "Everton", -4),
+        ("2024-03-18", "Nott'm Forest", 4)]})
+    assert plp.deductions_as_of(2023, pd.Timestamp("2023-11-16")) == {}
+    assert plp.deductions_as_of(2023, pd.Timestamp("2023-12-01")) == {"Everton": 10}
+    assert plp.deductions_as_of(2023) == {"Everton": 6, "Nott'm Forest": 4}
+    assert plp.deductions_as_of(2019) == {}
+
+
+def test_deduction_lowers_standings_and_can_change_champion():
+    from premier_league_predictor import current_standings, season_champion
+    games = pd.DataFrame([{"home": "A", "away": "B", "hg": 1, "ag": 0}])
+    table = current_standings(games, ["A", "B"], {"A": 4})
+    assert table.loc["A", "points"] == -1
+    assert season_champion(games) == "A"
+    assert season_champion(games, {"A": 4}) == "B"
+    with pytest.raises(ValueError, match="not in this season"):
+        current_standings(games, ["A", "B"], {"Typo FC": 3})
+
+
+def test_real_deduction_table_names_match_real_club_spellings():
+    """Names in POINT_DEDUCTIONS must match the cleaned football-data spellings."""
+    import importlib
+    import premier_league_predictor as plp
+    real = importlib.reload(plp).POINT_DEDUCTIONS  # bypass the autouse fixture's empty table
+    names = {team for events in real.values() for _, team, _ in events}
+    assert names == {"Everton", "Nott'm Forest"}
+    assert all(plp.clean_name(n) == n for n in names)
