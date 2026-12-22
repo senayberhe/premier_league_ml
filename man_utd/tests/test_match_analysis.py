@@ -264,3 +264,26 @@ def test_temporal_holdout_scores_only_later_seasons():
     assert np.isclose(result["test_r2"], 1) and result["test_mae"] < 1e-9 < result["baseline_mae"]
     with pytest.raises(ValueError, match="empty"):
         ma.temporal_holdout(line_data(), "sot_share", train_end=2030)
+
+
+def test_downloads_send_a_generic_user_agent(monkeypatch):
+    """Python's default user agent is throttled by some hosts until the download times out."""
+    seen = {}
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return b"data"
+
+    def fake_urlopen(request, timeout):
+        seen["agent"] = request.get_header("User-agent")
+        return Response()
+
+    monkeypatch.setattr(ma.urllib.request, "urlopen", fake_urlopen)
+    assert ma._download("https://example.com/file.csv") == b"data"
+    assert seen["agent"] == ma.USER_AGENT and "urllib" not in seen["agent"].lower()

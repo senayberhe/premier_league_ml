@@ -78,9 +78,15 @@ def season_label(start_year: int) -> str:
     return f"{start_year}-{(start_year + 1) % 100:02d}"
 
 
+# Some hosts (raw.githubusercontent.com among them) throttle Python's default
+# "Python-urllib" user agent until requests time out, so send a plain, generic one.
+USER_AGENT = "premier-league-analysis/1.0"
+
+
 def _download(url: str) -> bytes:
+    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
-        with urllib.request.urlopen(url, timeout=60) as response:
+        with urllib.request.urlopen(request, timeout=60) as response:
             return response.read()
     except Exception as exc:
         raise RuntimeError(f"Could not download {url}") from exc
