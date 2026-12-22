@@ -213,9 +213,9 @@ def test_backtest_never_trains_on_test_season_or_later(monkeypatch):
     trained_up_to = []
     real_fit = plp.fit_goal_models
 
-    def recording_fit(training):
+    def recording_fit(training, *args, **kwargs):
         trained_up_to.append(int(training.season.max()))
-        return real_fit(training)
+        return real_fit(training, *args, **kwargs)
 
     monkeypatch.setattr(plp, "fit_goal_models", recording_fit)
     plp.rolling_backtest(_synthetic_features(), [2023, 2024, 2025])
@@ -264,9 +264,9 @@ def test_origin_forecast_uses_only_results_known_at_cutoff(monkeypatch):
     trained_up_to = []
     real_fit = plp.fit_goal_models
 
-    def recording_fit(training):
+    def recording_fit(training, *args, **kwargs):
         trained_up_to.append(training.date.max())
-        return real_fit(training)
+        return real_fit(training, *args, **kwargs)
 
     monkeypatch.setattr(plp, "fit_goal_models", recording_fit)
     matches, title = plp.forecast_from_origin(results, 2024, 20, n_sims=200)
@@ -487,7 +487,7 @@ def test_cli_dixon_coles_off_by_default():
 def test_origin_forecast_with_dixon_coles_runs():
     import premier_league_predictor as plp
     matches, title = plp.forecast_from_origin(_synthetic_results(), 2024, 20, n_sims=200,
-                                              dixon_coles=True)
+                                              settings=plp.ModelSettings(dixon_coles=True))
     probs = matches[["p_home", "p_draw", "p_away"]].to_numpy()
     assert np.allclose(probs.sum(axis=1), 1)
     assert np.isclose(title.title_probability.sum(), 1.0)
@@ -623,3 +623,160 @@ def test_cli_path_simulation_on_by_default():
     from premier_league_predictor import build_parser
     assert build_parser().parse_args([]).path_simulation is True
     assert build_parser().parse_args(["--fixed-ratings"]).path_simulation is False
+
+
+def test_time_decay_weights_halve_every_half_life():
+    from premier_league_predictor import time_decay_weights
+    dates = pd.Series(pd.to_datetime(["2024-01-01", "2023-01-01", "2022-01-01"]))
+    w = time_decay_weights(dates, 365)
+    assert np.isclose(w[0], 1) and np.isclose(w[1], 0.5) and np.isclose(w[2], 0.5**(730 / 365))
+    assert time_decay_weights(dates, None) is None
+
+
+def test_fit_goal_models_applies_time_decay_weights():
+    """Older seasons with many more goals should matter less with a short half-life."""
+    features = _synthetic_features()
+    old = features.season < 2025
+    inflated = features.copy()
+    inflated.loc[old, "hg"] += 3
+    plain = fit_goal_models(inflated)
+    decayed = fit_goal_models(inflated, half_life_days=60)
+    recent = features.loc[~old]
+    true_mean = recent.hg.mean()
+    assert abs(predict_goals(decayed, recent)[0].mean() - true_mean) < \
+        abs(predict_goals(plain, recent)[0].mean() - true_mean)
+
+
+def test_predict_goals_uses_the_features_the_model_was_fitted_on():
+    from premier_league_predictor import FEATURE_SETS, model_features
+    features = _synthetic_features()
+    models = fit_goal_models(features, FEATURE_SETS["all"])
+    assert model_features(models) == list(FEATURE_SETS["all"])
+    lh, la = predict_goals(models, features)
+    assert len(lh) == len(features) and np.all(lh > 0)
+
+
+def test_rest_days_count_from_last_match_and_reset_each_season():
+    from premier_league_predictor import MAX_REST_DAYS, LiveRatings
+    r = LiveRatings()
+    r.start_season(2024)
+    assert r.rest_days("A", pd.Timestamp("2024-08-10")) == MAX_REST_DAYS  # first match
+    r.record("A", "B", 1, 0, pd.Timestamp("2024-08-10"))
+    assert r.features("A", "C", pd.Timestamp("2024-08-14"))["home_rest_days"] == 4
+    assert r.features("C", "B", pd.Timestamp("2024-08-14"))["away_rest_days"] == 4
+    assert r.rest_days("A", pd.Timestamp("2024-09-30")) == MAX_REST_DAYS  # capped
+    r.start_season(2025)
+    assert r.rest_days("A", pd.Timestamp("2025-08-12")) == MAX_REST_DAYS
+
+
+def test_fixture_rest_days_come_from_the_schedule():
+    from premier_league_predictor import LiveRatings, fixture_rest_days
+    r = LiveRatings()
+    r.start_season(2024)
+    r.record("A", "B", 1, 0, pd.Timestamp("2024-08-10"))
+    future = pd.DataFrame({"date": pd.to_datetime(["2024-08-17", "2024-08-13"]),
+                           "home": ["A", "C"], "away": ["C", "B"]})  # deliberately unsorted
+    home_rest, away_rest = fixture_rest_days(future, r)
+    # C plays on the 13th (fresh: 14) and again on the 17th (4 days); A rested since the 10th.
+    assert list(home_rest) == [7, 14]
+    assert list(away_rest) == [4, 3]
+
+
+def test_shot_form_uses_shots_on_target_and_ignores_missing_values():
+    from premier_league_predictor import SOT_PRIOR, TeamHistory
+    h = TeamHistory()
+    assert h.shot_stats() == (SOT_PRIOR, SOT_PRIOR)
+    h.add(3, 2, 0, sot_for=8, sot_against=2)
+    h.add(1, 1, 1, sot_for=np.nan, sot_against=np.nan)  # no shots data for this match
+    assert np.isclose(h.shot_stats()[0], (8 + 4 * SOT_PRIOR) / 5)
+    assert np.isclose(h.shot_stats()[1], (2 + 4 * SOT_PRIOR) / 5)
+
+
+def test_build_features_shot_form_is_pre_match_only():
+    rows = pd.DataFrame([
+        {"season": 2024, "date": pd.Timestamp("2024-08-17"), "home": "A", "away": "B",
+         "hg": 1, "ag": 0, "hst": 9, "ast": 1},
+        {"season": 2024, "date": pd.Timestamp("2024-08-24"), "home": "A", "away": "C",
+         "hg": 0, "ag": 0, "hst": 3, "ast": 3},
+    ])
+    from premier_league_predictor import SOT_PRIOR
+    features, _ = build_features(rows)
+    assert features.loc[0, "home_form_sot_for"] == SOT_PRIOR  # nothing known yet
+    assert np.isclose(features.loc[1, "home_form_sot_for"], (9 + 4 * SOT_PRIOR) / 5)
+    assert features.loc[1, "home_rest_days"] == 7
+
+
+def test_simulated_ratings_extended_features_match_live_on_first_day():
+    import copy
+    from premier_league_predictor import FEATURE_SETS, SimulatedRatings
+    results = _synthetic_results().copy()
+    rng = np.random.default_rng(0)
+    results["hst"], results["ast"] = rng.poisson(5, len(results)), rng.poisson(4, len(results))
+    before = results.loc[(results.season < 2025) | (results.date < "2025-10-01")]
+    day = results.loc[results.date == results.loc[results.date >= "2025-10-01", "date"].min()]
+    _, live = build_features(before)
+    teams = sorted(set(results.home))
+    idx = {t: i for i, t in enumerate(teams)}
+    names = list(FEATURE_SETS["all"])
+    sim = SimulatedRatings(copy.deepcopy(live), teams, n_sims=2)
+    date = day.date.iloc[0]
+    expected = np.array([[live.features(r.home, r.away, date)[n] for n in names]
+                         for r in day.itertuples()])
+    rest_h = np.array([live.rest_days(t, date) for t in day.home])
+    rest_a = np.array([live.rest_days(t, date) for t in day.away])
+    got = sim.features(np.array([idx[t] for t in day.home]), np.array([idx[t] for t in day.away]),
+                       names, rest_h, rest_a)
+    assert np.allclose(got[0], expected) and np.allclose(got[1], expected)
+
+
+def test_origin_forecast_with_all_features_and_decay_runs():
+    import premier_league_predictor as plp
+    settings = plp.ModelSettings(features=plp.FEATURE_SETS["all"], half_life_days=365)
+    for path in (True, False):
+        matches, title = plp.forecast_from_origin(_synthetic_results(), 2024, 10, n_sims=200,
+                                                  settings=settings, path_simulation=path)
+        assert np.allclose(matches[["p_home", "p_draw", "p_away"]].sum(axis=1), 1)
+        assert np.isclose(title.title_probability.sum(), 1.0)
+
+
+def test_cli_builds_model_settings():
+    from premier_league_predictor import FEATURE_SETS, ModelSettings, build_parser, settings_from_args
+    assert settings_from_args(build_parser().parse_args([])) == ModelSettings()
+    args = build_parser().parse_args(["--features", "shots", "--half-life-days", "730",
+                                      "--dixon-coles"])
+    assert settings_from_args(args) == ModelSettings(FEATURE_SETS["shots"], 730.0, True)
+
+
+def test_warns_when_shots_model_has_no_current_shots():
+    import warnings
+    from premier_league_predictor import FEATURE_SETS, ModelSettings, check_shots_available
+    played = pd.DataFrame({"hst": [np.nan, np.nan, 5.0], "ast": [np.nan, np.nan, 2.0]})
+    with pytest.warns(UserWarning, match="--features base"):
+        check_shots_available(played, ModelSettings(features=FEATURE_SETS["shots"]))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        check_shots_available(played, ModelSettings())  # base model does not need shots
+
+
+def test_download_reads_shots_and_tolerates_missing_columns(monkeypatch):
+    import premier_league_predictor as plp
+    hist_with = pd.DataFrame({"Date": ["17/08/2024"], "HomeTeam": ["Arsenal"],
+                              "AwayTeam": ["Wolves"], "FTHG": [2], "FTAG": [0],
+                              "HST": [7], "AST": [2]})
+    hist_without = hist_with.drop(columns=["HST", "AST"]).assign(Date="17/08/2023")
+    current = pd.DataFrame({"date": ["2025-08-16"], "home": ["Arsenal"], "away": ["Wolves"],
+                            "ft_home": [1], "ft_away": [1]})  # no shots columns at all
+    fixtures = pd.DataFrame({"date": ["2025-08-23"], "home": ["Wolves"], "away": ["Arsenal"]})
+
+    def fake_read_csv(url, **kwargs):
+        if "fixtures_" in url:
+            return fixtures.copy()
+        if "results_" in url:
+            return current.copy()
+        return (hist_without if "/2324/" in url else hist_with).copy()
+
+    monkeypatch.setattr(plp.pd, "read_csv", fake_read_csv)
+    results, _ = plp.download_data(2023, 2025)
+    by_season = results.set_index("season")
+    assert by_season.loc[2024, "hst"] == 7 and by_season.loc[2024, "ast"] == 2
+    assert np.isnan(by_season.loc[2023, "hst"]) and np.isnan(by_season.loc[2025, "hst"])

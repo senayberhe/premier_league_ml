@@ -31,6 +31,13 @@ FEATURES = [
     "home_form_ppg", "away_form_ppg",
     "home_form_gf", "home_form_ga", "away_form_gf", "away_form_ga",
 ]
+# Extra pre-match features (extension 4). Shots on target stand in for xG, which the free
+# sources do not provide; rest days measure schedule congestion from league fixtures only.
+REST_FEATURES = ["home_rest_days", "away_rest_days"]
+SHOT_FEATURES = ["home_form_sot_for", "home_form_sot_against",
+                 "away_form_sot_for", "away_form_sot_against"]
+MAX_REST_DAYS = 14  # longer breaks (or a club's first match of a season) count as 14
+SOT_PRIOR = 4.2     # league-average shots on target per club per match
 TEAM_ALIASES = {
     "Man United": "Man Utd", "Manchester United": "Man Utd",
     "Manchester City": "Man City", "Tottenham": "Spurs",
@@ -68,6 +75,9 @@ def download_data(first_season: int, current_season: int):
             raise ValueError(f"Missing fields in {url}: {required - set(raw.columns)}")
         data = raw[["Date", "HomeTeam", "AwayTeam", "FTHG", "FTAG"]].copy()
         data.columns = ["date", "home", "away", "hg", "ag"]
+        # Shots on target are optional: missing values just leave the shot form at its prior.
+        for ours, theirs in (("hst", "HST"), ("ast", "AST")):
+            data[ours] = pd.to_numeric(raw[theirs], errors="coerce") if theirs in raw else np.nan
         data["date"] = pd.to_datetime(data["date"], format="mixed", dayfirst=True, errors="coerce")
         data["season"] = yr
         historical.append(data)
@@ -88,6 +98,8 @@ def download_data(first_season: int, current_season: int):
 
     current = played[["date", "home", "away", "ft_home", "ft_away"]].copy()
     current.columns = ["date", "home", "away", "hg", "ag"]
+    for ours, theirs in (("hst", "home_target"), ("ast", "away_target")):
+        current[ours] = pd.to_numeric(played[theirs], errors="coerce") if theirs in played else np.nan
     current["date"] = pd.to_datetime(current["date"], errors="coerce")
     current["season"] = current_season
     fixtures = fixtures[["date", "home", "away"]].copy()
@@ -111,14 +123,20 @@ class TeamHistory:
     points: list[float] = field(default_factory=list)
     goals_for: list[float] = field(default_factory=list)
     goals_against: list[float] = field(default_factory=list)
+    shots_for: list[float] = field(default_factory=list)      # shots on target
+    shots_against: list[float] = field(default_factory=list)
 
-    def add(self, pts: int, scored: int, conceded: int):
+    def add(self, pts: int, scored: int, conceded: int, sot_for=None, sot_against=None):
         self.points.append(float(pts))
         self.goals_for.append(float(scored))
         self.goals_against.append(float(conceded))
         self.points = self.points[-5:]
         self.goals_for = self.goals_for[-5:]
         self.goals_against = self.goals_against[-5:]
+        if sot_for is not None and sot_against is not None and \
+                pd.notna(sot_for) and pd.notna(sot_against):
+            self.shots_for = (self.shots_for + [float(sot_for)])[-5:]
+            self.shots_against = (self.shots_against + [float(sot_against)])[-5:]
 
     @staticmethod
     def shrunken_mean(x: list[float], prior: float, weight: int = 4) -> float:
@@ -132,6 +150,10 @@ class TeamHistory:
             self.shrunken_mean(self.goals_against, 1.40),
         )
 
+    def shot_stats(self) -> tuple[float, float]:
+        return (self.shrunken_mean(self.shots_for, SOT_PRIOR),
+                self.shrunken_mean(self.shots_against, SOT_PRIOR))
+
 
 class LiveRatings:
     """Elo + last-five-match form; features are computed BEFORE a match is played."""
@@ -139,6 +161,7 @@ class LiveRatings:
     def __init__(self):
         self.elo = defaultdict(lambda: 1500.0)
         self.form = defaultdict(TeamHistory)
+        self.last_played: dict[str, pd.Timestamp] = {}
         self.season: int | None = None
 
     def start_season(self, season: int):
@@ -147,11 +170,22 @@ class LiveRatings:
                 # Regress to the league mean to account for changing squads.
                 self.elo[team] = 1500 + 0.75 * (self.elo[team] - 1500)
             self.form = defaultdict(TeamHistory)
+            self.last_played = {}
         self.season = season
 
-    def features(self, home: str, away: str) -> dict[str, float]:
+    def rest_days(self, team: str, date) -> float:
+        """Days since the club's last league match this season, capped at MAX_REST_DAYS."""
+        last = self.last_played.get(team)
+        if date is None or last is None:
+            return float(MAX_REST_DAYS)
+        return float(min((pd.Timestamp(date) - last).days, MAX_REST_DAYS))
+
+    def features(self, home: str, away: str, date=None) -> dict[str, float]:
+        """All pre-match features. Without the match date, rest days count as fully rested."""
         hppg, hgf, hga = self.form[home].stats()
         appg, agf, aga = self.form[away].stats()
+        hsf, hsa = self.form[home].shot_stats()
+        asf, asa = self.form[away].shot_stats()
         helo, aelo = self.elo[home], self.elo[away]
         return {
             "elo_difference": (helo - aelo) / 400,
@@ -163,9 +197,16 @@ class LiveRatings:
             "home_form_ga": hga,
             "away_form_gf": agf,
             "away_form_ga": aga,
+            "home_rest_days": self.rest_days(home, date),
+            "away_rest_days": self.rest_days(away, date),
+            "home_form_sot_for": hsf,
+            "home_form_sot_against": hsa,
+            "away_form_sot_for": asf,
+            "away_form_sot_against": asa,
         }
 
-    def record(self, home: str, away: str, hg: int, ag: int):
+    def record(self, home: str, away: str, hg: int, ag: int, date=None,
+               home_sot=None, away_sot=None):
         win_value = 1.0 if hg > ag else (0.5 if hg == ag else 0.0)
         expectation = 1.0 / (1.0 + 10 ** ((self.elo[away] - self.elo[home] - 65) / 400))
         delta = 24 * (win_value - expectation)
@@ -173,8 +214,10 @@ class LiveRatings:
         self.elo[away] -= delta
         hpts = 3 if hg > ag else (1 if hg == ag else 0)
         apts = 3 if ag > hg else (1 if hg == ag else 0)
-        self.form[home].add(hpts, hg, ag)
-        self.form[away].add(apts, ag, hg)
+        self.form[home].add(hpts, hg, ag, home_sot, away_sot)
+        self.form[away].add(apts, ag, hg, away_sot, home_sot)
+        if date is not None:
+            self.last_played[home] = self.last_played[away] = pd.Timestamp(date)
 
 
 def build_features(results: pd.DataFrame):
@@ -185,13 +228,14 @@ def build_features(results: pd.DataFrame):
     for (season, date), game_day in ordered.groupby(["season", "date"], sort=True):
         state.start_season(int(season))
         for row in game_day.itertuples(index=False):
-            x = state.features(row.home, row.away)
+            x = state.features(row.home, row.away, date)
             rows.append({"season": int(season), "date": date,
                          "home": row.home, "away": row.away,
                          "hg": int(row.hg), "ag": int(row.ag), **x})
         # Only after all pre-match features for this date have been saved.
         for row in game_day.itertuples(index=False):
-            state.record(row.home, row.away, int(row.hg), int(row.ag))
+            state.record(row.home, row.away, int(row.hg), int(row.ag), date,
+                         getattr(row, "hst", None), getattr(row, "ast", None))
     return pd.DataFrame(rows), state
 
 
@@ -202,19 +246,41 @@ def model_pair(alpha=0.2):
     )
 
 
-def fit_goal_models(training: pd.DataFrame):
+def time_decay_weights(dates: pd.Series, half_life_days: float | None) -> np.ndarray | None:
+    """Weight 0.5 ** (age / half-life), age counted back from the newest training match."""
+    if half_life_days is None:
+        return None
+    age = (dates.max() - dates).dt.days.to_numpy()
+    return 0.5 ** (age / half_life_days)
+
+
+def fit_goal_models(training: pd.DataFrame, features=FEATURES,
+                    half_life_days: float | None = None):
+    """Fit the home- and away-goal Poisson models on the given feature columns.
+
+    half_life_days down-weights older matches: a match that many days older than the
+    newest training match counts half as much. None weights every match equally.
+    """
     if len(training) < 200:
         raise ValueError("At least 200 historical matches recommended for training.")
+    features = list(features)
+    weights = time_decay_weights(training["date"], half_life_days)
     h_model, a_model = model_pair()
-    h_model.fit(training[FEATURES], training["hg"])
-    a_model.fit(training[FEATURES], training["ag"])
+    h_model.fit(training[features], training["hg"], poissonregressor__sample_weight=weights)
+    a_model.fit(training[features], training["ag"], poissonregressor__sample_weight=weights)
     return h_model, a_model
+
+
+def model_features(models) -> list[str]:
+    """The feature columns the goal models were fitted on, in order."""
+    return list(models[0].feature_names_in_)
 
 
 def predict_goals(models, X: pd.DataFrame):
     # PoissonRegressor produces strictly positive means.
-    h = np.clip(models[0].predict(X[FEATURES]), 0.05, MAX_EXPECTED_GOALS)
-    a = np.clip(models[1].predict(X[FEATURES]), 0.05, MAX_EXPECTED_GOALS)
+    features = model_features(models)
+    h = np.clip(models[0].predict(X[features]), 0.05, MAX_EXPECTED_GOALS)
+    a = np.clip(models[1].predict(X[features]), 0.05, MAX_EXPECTED_GOALS)
     return h, a
 
 
@@ -298,7 +364,57 @@ def season_label(start_year: int) -> str:
     return f"{start_year}/{(start_year + 1) % 100:02d}"
 
 
-def evaluate_season(rows: pd.DataFrame, test_season: int, dixon_coles: bool = False) -> dict:
+@dataclass(frozen=True)
+class ModelSettings:
+    """Choices about the goal model, kept together so every backtest and forecast uses the
+    same ones. The defaults are the original model."""
+    features: tuple[str, ...] = tuple(FEATURES)
+    half_life_days: float | None = None
+    dixon_coles: bool = False
+
+
+FEATURE_SETS = {
+    "base": tuple(FEATURES),
+    "rest": tuple(FEATURES + REST_FEATURES),
+    "shots": tuple(FEATURES + SHOT_FEATURES),
+    "all": tuple(FEATURES + REST_FEATURES + SHOT_FEATURES),
+}
+
+
+def fit_model(training: pd.DataFrame, settings: ModelSettings):
+    """Fit the goal models and, if asked, the Dixon-Coles rho. Returns (models, rho)."""
+    models = fit_goal_models(training, settings.features, settings.half_life_days)
+    rho = fit_low_score_correction(models, training) if settings.dixon_coles else 0.0
+    return models, rho
+
+
+def fixture_rest_days(future: pd.DataFrame, ratings: "LiveRatings"):
+    """Rest days before each remaining fixture, from each club's last real match and the
+    fixture list (which is published in advance, so no results are needed)."""
+    last = dict(ratings.last_played)
+    home_rest, away_rest = np.empty(len(future)), np.empty(len(future))
+    for k in np.argsort(future["date"].to_numpy(), kind="stable"):
+        row = future.iloc[k]
+        for club, out in ((row.home, home_rest), (row.away, away_rest)):
+            previous = last.get(club)
+            out[k] = MAX_REST_DAYS if previous is None else min(
+                (row.date - previous).days, MAX_REST_DAYS)
+        last[row.home] = last[row.away] = row.date
+    return home_rest, away_rest
+
+
+def fixture_features(future: pd.DataFrame, ratings: "LiveRatings") -> pd.DataFrame:
+    """Pre-match features for the remaining fixtures with ratings frozen at the cutoff,
+    except rest days, which come from the fixture list."""
+    X = pd.DataFrame([ratings.features(row.home, row.away)
+                      for row in future.itertuples(index=False)], index=future.index)
+    if len(future):
+        X["home_rest_days"], X["away_rest_days"] = fixture_rest_days(future, ratings)
+    return X
+
+
+def evaluate_season(rows: pd.DataFrame, test_season: int,
+                    settings: ModelSettings = ModelSettings()) -> dict:
     """Train on all seasons before test_season, then score predictions for test_season.
 
     The baseline predicts every match with the training data's average home and away
@@ -308,8 +424,7 @@ def evaluate_season(rows: pd.DataFrame, test_season: int, dixon_coles: bool = Fa
     test = rows.loc[rows.season == test_season]
     if len(test) == 0:
         raise ValueError(f"No test games in season {test_season}.")
-    models = fit_goal_models(train)
-    rho = fit_low_score_correction(models, train) if dixon_coles else 0.0
+    models, rho = fit_model(train, settings)
     lh, la = predict_goals(models, test)
     p = result_probabilities(lh, la, rho)
     y = target_labels(test)
@@ -356,9 +471,9 @@ def backtest_seasons_for(rows: pd.DataFrame, before_season: int, n_seasons: int)
 
 
 def rolling_backtest(rows: pd.DataFrame, test_seasons: list[int],
-                     dixon_coles: bool = False) -> pd.DataFrame:
+                     settings: ModelSettings = ModelSettings()) -> pd.DataFrame:
     """Evaluate each test season with a model trained only on the seasons before it."""
-    table = pd.DataFrame([evaluate_season(rows, s, dixon_coles)
+    table = pd.DataFrame([evaluate_season(rows, s, settings)
                           for s in test_seasons]).set_index("season")
     # Share of the baseline's error the model removes: above 0 means better than baseline.
     table["brier_skill"] = 1 - table["brier"] / table["baseline_brier"]
@@ -366,8 +481,8 @@ def rolling_backtest(rows: pd.DataFrame, test_seasons: list[int],
 
 
 def backtest_report(rows: pd.DataFrame, test_seasons: list[int],
-                    dixon_coles: bool = False) -> pd.DataFrame:
-    table = rolling_backtest(rows, test_seasons, dixon_coles)
+                    settings: ModelSettings = ModelSettings()) -> pd.DataFrame:
+    table = rolling_backtest(rows, test_seasons, settings)
     show = table[["matches", "accuracy", "log_loss", "baseline_log_loss",
                   "brier", "baseline_brier", "brier_skill"]].copy()
     show.index = [season_label(s) for s in show.index]
@@ -423,7 +538,8 @@ def season_champion(season_results: pd.DataFrame,
 
 
 def forecast_from_origin(results: pd.DataFrame, season: int, matchweek: int,
-                         n_sims: int = 2000, seed: int = 0, dixon_coles: bool = False,
+                         n_sims: int = 2000, seed: int = 0,
+                         settings: ModelSettings = ModelSettings(),
                          path_simulation: bool = True):
     """Forecast the rest of a past season using only results known at the matchweek cutoff.
 
@@ -451,11 +567,8 @@ def forecast_from_origin(results: pd.DataFrame, season: int, matchweek: int,
     history, ratings = build_features(observed)
     # Before the first match, observed data ends last season: still regress Elo and reset form.
     ratings.start_season(season)
-    models = fit_goal_models(history)
-    rho = fit_low_score_correction(models, history) if dixon_coles else 0.0
-    future_features = pd.DataFrame([ratings.features(row.home, row.away)
-                                    for row in future.itertuples(index=False)])
-    lh, la = predict_goals(models, future_features)
+    models, rho = fit_model(history, settings)
+    lh, la = predict_goals(models, fixture_features(future, ratings))
     base_h = np.full(len(future), history.hg.mean())
     base_a = np.full(len(future), history.ag.mean())
 
@@ -572,7 +685,8 @@ def title_scores(title: pd.DataFrame, n_sims: int) -> pd.DataFrame:
 
 def rolling_origin_backtest(results: pd.DataFrame, test_seasons: list[int],
                             matchweeks=DEFAULT_ORIGIN_MATCHWEEKS,
-                            n_sims: int = 2000, seed: int = 0, dixon_coles: bool = False,
+                            n_sims: int = 2000, seed: int = 0,
+                            settings: ModelSettings = ModelSettings(),
                             path_simulation: bool = True):
     """Forecast each test season from several matchweeks, each time using only what was known.
 
@@ -585,7 +699,7 @@ def rolling_origin_backtest(results: pd.DataFrame, test_seasons: list[int],
     for season in test_seasons:
         for matchweek in matchweeks:
             matches, title = forecast_from_origin(results, season, matchweek, n_sims, seed,
-                                                  dixon_coles, path_simulation)
+                                                  settings, path_simulation)
             match_parts.append(matches)
             title_parts.append(title)
     matches = pd.concat(match_parts, ignore_index=True)
@@ -595,9 +709,10 @@ def rolling_origin_backtest(results: pd.DataFrame, test_seasons: list[int],
 
 def rolling_origin_report(results: pd.DataFrame, test_seasons: list[int],
                           matchweeks=DEFAULT_ORIGIN_MATCHWEEKS, n_sims: int = 2000,
-                          dixon_coles: bool = False, path_simulation: bool = True):
+                          settings: ModelSettings = ModelSettings(),
+                          path_simulation: bool = True):
     matches, titles = rolling_origin_backtest(results, test_seasons, matchweeks, n_sims,
-                                              dixon_coles=dixon_coles,
+                                              settings=settings,
                                               path_simulation=path_simulation)
     print(f"\nROLLING-ORIGIN BACKTEST — {len(test_seasons)} seasons x {len(matchweeks)} "
           f"origins (matchweeks {', '.join(map(str, matchweeks))}), {n_sims} simulations each")
@@ -861,6 +976,10 @@ class SimulatedRatings:
 
     def __init__(self, ratings: LiveRatings, teams: list[str], n_sims: int):
         n_teams = len(teams)
+        # Simulated matches have no shots, so shot form stays at its value at the cutoff.
+        shots = [ratings.form.get(t, TeamHistory()).shot_stats() for t in teams]
+        self.sot_for = np.array([f for f, _ in shots])
+        self.sot_against = np.array([a for _, a in shots])
         self.elo = np.tile([ratings.elo.get(t, 1500.0) for t in teams], (n_sims, 1))
         self.recent = np.zeros((3, n_sims, n_teams, 5))  # points, goals for, goals against
         self.count = np.zeros(n_teams, dtype=int)
@@ -878,16 +997,29 @@ class SimulatedRatings:
         priors = np.array([1.35, 1.40, 1.40])[:, None, None]
         return (self.recent[:, :, idx, :].sum(axis=-1) + 4 * priors) / (self.count[idx] + 4)
 
-    def features(self, home: np.ndarray, away: np.ndarray) -> np.ndarray:
-        """Pre-match features, shape (simulations, fixtures, len(FEATURES))."""
+    def features(self, home: np.ndarray, away: np.ndarray, names=FEATURES,
+                 home_rest=None, away_rest=None) -> np.ndarray:
+        """Pre-match features, shape (simulations, fixtures, len(names)).
+
+        Rest days come from the fixture list (fully rested if not given), the same in every
+        simulation; everything else comes from the simulated ratings.
+        """
         helo, aelo = self.elo[:, home], self.elo[:, away]
         (hppg, hgf, hga), (appg, agf, aga) = self._form(home), self._form(away)
+        same_everywhere = lambda values: np.broadcast_to(values, helo.shape)
+        rested = np.full(len(home), float(MAX_REST_DAYS))
         columns = {
             "elo_difference": (helo - aelo) / 400, "home_elo": (helo - 1500) / 400,
             "away_elo": (aelo - 1500) / 400, "home_form_ppg": hppg, "away_form_ppg": appg,
             "home_form_gf": hgf, "home_form_ga": hga, "away_form_gf": agf, "away_form_ga": aga,
+            "home_rest_days": same_everywhere(rested if home_rest is None else home_rest),
+            "away_rest_days": same_everywhere(rested if away_rest is None else away_rest),
+            "home_form_sot_for": same_everywhere(self.sot_for[home]),
+            "home_form_sot_against": same_everywhere(self.sot_against[home]),
+            "away_form_sot_for": same_everywhere(self.sot_for[away]),
+            "away_form_sot_against": same_everywhere(self.sot_against[away]),
         }
-        return np.stack([columns[name] for name in FEATURES], axis=-1)
+        return np.stack([columns[name] for name in names], axis=-1)
 
     def record(self, home: np.ndarray, away: np.ndarray, hg: np.ndarray, ag: np.ndarray):
         """Apply one day's results, shape (simulations, fixtures). Clubs must be distinct."""
@@ -926,6 +1058,8 @@ def simulate_league_path(teams: list[str], standings: pd.DataFrame, future: pd.D
     home = np.array([team_to_idx[t] for t in future["home"]], dtype=int)
     away = np.array([team_to_idx[t] for t in future["away"]], dtype=int)
     state = SimulatedRatings(ratings, teams, n_sims)
+    names = model_features(models)
+    home_rest, away_rest = fixture_rest_days(future, ratings)
     future_hg = np.empty((len(future), n_sims), dtype=np.int16)
     future_ag = np.empty((len(future), n_sims), dtype=np.int16)
     probs = np.empty((len(future), 3)) if match_probabilities else None
@@ -935,7 +1069,7 @@ def simulate_league_path(teams: list[str], standings: pd.DataFrame, future: pd.D
         h, a = home[k], away[k]
         if len(set(h) | set(a)) < 2 * len(k):
             raise ValueError(f"A club has two fixtures on {day}; cannot order them.")
-        X = state.features(h, a)
+        X = state.features(h, a, names, home_rest[k], away_rest[k])
         lh, la = poisson_rates(models[0], X), poisson_rates(models[1], X)
         hg, ag = sample_score_pairs(lh, la, rho, rng)
         if probs is not None:
@@ -1008,10 +1142,21 @@ def summarize_simulations(teams: list[str], standings: pd.DataFrame, future: pd.
     return output
 
 
+def check_shots_available(current_played: pd.DataFrame, settings: ModelSettings) -> None:
+    """Warn if a shots model would see no shots for this season: its shot form would then
+    sit at the prior for every club, which the model never saw for a whole season."""
+    if not set(SHOT_FEATURES) & set(settings.features) or current_played.empty:
+        return
+    missing = current_played["hst"].isna().mean() if "hst" in current_played else 1.0
+    if missing > 0.2:
+        warnings.warn(f"Shots on target are missing for {missing:.0%} of this season's results, "
+                      "so the shot-form features are unreliable. Use --features base.")
+
+
 def run(as_of: str, simulations: int, first_season: int, current_season: int,
         output_path: str | None, backtest_seasons: int = 5,
         origin_matchweeks=DEFAULT_ORIGIN_MATCHWEEKS, backtest_simulations: int = 2000,
-        dixon_coles: bool = False, path_simulation: bool = True):
+        settings: ModelSettings = ModelSettings(), path_simulation: bool = True):
     cutoff = pd.Timestamp(as_of).normalize()
     results, fixtures = download_data(first_season, current_season)
     teams, current_played, future = prepare_schedule(results, fixtures, cutoff, current_season)
@@ -1026,30 +1171,25 @@ def run(as_of: str, simulations: int, first_season: int, current_season: int,
     # and reset form, as a season that has started would have.
     ratings.start_season(current_season)
     test_seasons = backtest_seasons_for(history, current_season, backtest_seasons)
-    backtest_report(history, test_seasons, dixon_coles)
+    backtest_report(history, test_seasons, settings)
     if origin_matchweeks:
         completed_seasons = results.loc[results.season < current_season]
         rolling_origin_report(completed_seasons, test_seasons, origin_matchweeks,
-                              backtest_simulations, dixon_coles, path_simulation)
-    models = fit_goal_models(history)
-    rho = fit_low_score_correction(models, history) if dixon_coles else 0.0
-    if dixon_coles:
+                              backtest_simulations, settings, path_simulation)
+    check_shots_available(current_played, settings)
+    models, rho = fit_model(history, settings)
+    if settings.dixon_coles:
         print(f"\nDixon-Coles low-score correction: rho = {rho:.3f} "
               "(negative means more 0-0 and 1-1 than independent goals predict)")
     deductions = deductions_as_of(current_season, cutoff)
     if deductions:
         print(f"Points deductions applied: {deductions}")
     standings = current_standings(current_played, teams, deductions)
-    fixture_features = pd.DataFrame([
-        {"date": row.date, "home": row.home, "away": row.away,
-         **ratings.features(row.home, row.away)}
-        for row in future.itertuples(index=False)
-    ])
     if future.empty:
         # A completed season: output an exact champion instead of predicting with no fixtures.
         lh, la = np.array([]), np.array([])
     else:
-        lh, la = predict_goals(models, fixture_features)
+        lh, la = predict_goals(models, fixture_features(future, ratings))
     if path_simulation and len(future):
         summary = simulate_league_path(teams, standings, future, models, ratings,
                                        n_sims=simulations, played=current_played, rho=rho)
@@ -1103,6 +1243,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--dixon-coles", action="store_true",
                         help="Add the Dixon-Coles low-score correction (off by default: it did "
                              "not improve the backtest on 2021/22-2025/26)")
+    parser.add_argument("--features", choices=sorted(FEATURE_SETS), default="base",
+                        help="Pre-match features: base (Elo and goal form), rest (+ rest days), "
+                             "shots (+ shots-on-target form), all (default: %(default)s)")
+    parser.add_argument("--half-life-days", type=float, default=None,
+                        help="Down-weight older training matches: one this many days older "
+                             "counts half (default: all matches weigh the same)")
     parser.add_argument("--fixed-ratings", dest="path_simulation", action="store_false",
                         help="Keep today's Elo and form for the whole rest of the season "
                              "instead of updating them after every simulated match")
@@ -1113,7 +1259,12 @@ def main():
     args = build_parser().parse_args()
     run(args.as_of, args.simulations, args.first_season, args.current_season, args.output,
         args.backtest_seasons, args.origin_matchweeks, args.backtest_simulations,
-        args.dixon_coles, args.path_simulation)
+        settings_from_args(args), args.path_simulation)
+
+
+def settings_from_args(args) -> ModelSettings:
+    return ModelSettings(features=FEATURE_SETS[args.features],
+                         half_life_days=args.half_life_days, dixon_coles=args.dixon_coles)
 
 
 if __name__ == "__main__":
