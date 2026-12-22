@@ -81,16 +81,31 @@ The files belong to their providers, so they are cached in `data/cache/` and kep
 
 For the opponent split, the notebook now groups matches by each opponent's finish in that season's top six rather than using a fixed historical "big six" list. This is an ex-post descriptive grouping, not a pre-match strength measure.
 
-## Optional data to investigate causes
+## Extra data: xG, squad continuity and transfers
+
+Three of the four inputs below are built from free public sources the first time the notebook runs (or with `uv run python man_utd/performance_enrichment.py`), in about 30 seconds:
+
+| File | Built from | Covers |
+| --- | --- | --- |
+| `xg_team_matches.csv` | [Understat](https://understat.com/) xG, via the [xgtables.io archive](https://www.xgtables.io/understat-data/) | completed seasons 2017-18 to 2025-26 |
+| `player_appearances.csv` | the same archive: league minutes per player | 2017-18 to 2025-26 |
+| `transfers.csv` | Transfermarkt fees collected by [ewenme/transfers](https://github.com/ewenme/transfers) | 2000-01 to 2022-23 (the collection stops there) |
+| `injuries.csv` | not built: no free source has consistent coverage | — |
+
+Before anything is saved, each file is checked against the match data: every archived season must have 380 matches, every club name must match a club in that season, and the archive's 3,420 matches line up with the match data with identical scores. Raw downloads are cached in `data/cache/enrichment/`, and both folders are kept out of git because the data belongs to its providers. Credit Understat when publishing work built on the xG figures.
+
+How the sources are converted: xG uses the figure Understat published for each match (falling back to the archive's own sum of shot xG). Player names carry Understat's player id so two players with the same name stay apart. Transfers leave out loans, loan fees and returns from loan; "free transfer" counts as a known fee of 0, and "-" or "?" as unknown. Academy players promoted to the first team appear as transfers in with no fee.
+
+Existing files are never overwritten, so you can replace any of them with another provider's export in the same columns:
 
 The notebook can read provider exports from `data/enrichment/` when present. The files use normalized CSV schemas so xG models and reporting coverage remain explicit. In every file `season` is the start year (2024 for 2024-25), and club names are mapped to the match data's spelling (for example "Manchester United" becomes "Man United"). A total with nothing reported, such as a fee or missed days, stays empty rather than becoming 0:
 
-- `xg_team_matches.csv`: `season,team,match_date,xg_for,xg_against,source_model`; one row per club per match. The public [Understat xG archive](https://www.xgtables.io/understat-data/) covers completed Premier League seasons from 2014-15 onward; it does not provide a downloadable 2026-27 file. xG is model-dependent and should not be spliced into the 2000-13 shot series as if definitions match.
+- `xg_team_matches.csv`: `season,team,match_date,xg_for,xg_against,source_model`; one row per club per match. The [xgtables.io archive](https://www.xgtables.io/understat-data/) covers completed Premier League seasons from 2017-18; it has no 2026-27 file, and its current-season figures use a different model. xG is model-dependent and should not be spliced into the 2000-13 shot series as if definitions match.
 - `injuries.csv`: `season,team,player,days_missed,matches_missed,source`; only explicitly reported absence totals. Injury histories are incomplete and inconsistently reported, so these totals are lower-bound indicators, not full availability.
 - `transfers.csv`: `season,team,direction,fee_eur_m`; only known reported fees are numeric. A public [Transfermarkt-sourced historical transfer file](https://github.com/ewenme/transfers) exists from 1992-93, but its fee fields are incomplete and estimated; use fee coverage alongside totals.
 - `player_appearances.csv`: `season,team,player,minutes`; use it to calculate adjacent-season minutes-share overlap as a squad-continuity measure. It is not the same as roster retention. A player-appearance export should include substitutes and be from one consistent provider.
 
-`performance_enrichment.py` validates these inputs and produces xG per match, reported missed time, known-fee totals, and adjacent-season minutes-share overlap. The notebook checks for these files and prints United's summaries when available. No enrichment files are committed yet: the environment could not resolve external raw-data hosts, so this revision does not invent or silently substitute values. Add licensed/provider-compatible exports to `data/enrichment/` and re-run the notebook to test the continuity, availability, recruitment, and chance-quality hypotheses.
+`performance_enrichment.py` validates these inputs and produces xG per match, reported missed time, known-fee totals, and adjacent-season minutes-share overlap. The notebook builds what it can, then charts United's xG against the top four and shows squad continuity and transfer tables. Injuries stay out until a provider export is added; the notebook says so rather than inventing values.
 
 **New season:** when 2026-27 finishes, change `CURRENT_SEASON` in `match_analysis.py` to 2027 and re-run the notebook.
 
