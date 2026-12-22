@@ -423,12 +423,15 @@ def season_champion(season_results: pd.DataFrame,
 
 
 def forecast_from_origin(results: pd.DataFrame, season: int, matchweek: int,
-                         n_sims: int = 2000, seed: int = 0, dixon_coles: bool = False):
+                         n_sims: int = 2000, seed: int = 0, dixon_coles: bool = False,
+                         path_simulation: bool = True):
     """Forecast the rest of a past season using only results known at the matchweek cutoff.
 
     This repeats what run() does live: ratings and goal models use results up to the
     cutoff, ratings stay fixed for the remaining fixtures, and the season is finished by
-    simulation. The baseline gives every remaining match the training data's average home
+    simulation. With path_simulation, ratings instead update after every simulated match,
+    and each remaining match's forecast is its probabilities averaged over the simulated
+    seasons. The baseline gives every remaining match the training data's average home
     and away goals and starts from the same real table, so it knows the table at the
     cutoff but nothing else about the teams.
 
@@ -459,15 +462,22 @@ def forecast_from_origin(results: pd.DataFrame, season: int, matchweek: int,
     # Only deductions announced by the cutoff; the real final table uses them all.
     standings = current_standings(played, teams, deductions_as_of(season, cutoff))
     # The same seed for both runs, so differences come from the forecasts, not the dice.
-    model_sim = simulate_league(teams, standings, future, lh, la, n_sims=n_sims, seed=seed,
-                                played=played, rho=rho)
+    if path_simulation:
+        model_sim = simulate_league_path(teams, standings, future, models, ratings,
+                                         n_sims=n_sims, seed=seed, played=played, rho=rho,
+                                         match_probabilities=True)
+        model_p = model_sim.attrs["match_probabilities"]
+    else:
+        model_sim = simulate_league(teams, standings, future, lh, la, n_sims=n_sims,
+                                    seed=seed, played=played, rho=rho)
+        model_p = result_probabilities(lh, la, rho)
     base_sim = simulate_league(teams, standings, future, base_h, base_a, n_sims=n_sims,
                                seed=seed, played=played)
 
     matches = future[["season", "date", "home", "away", "hg", "ag"]].copy()
     matches["matchweek"] = matchweek
     matches["outcome"] = target_labels(future)
-    model_p, base_p = result_probabilities(lh, la, rho), result_probabilities(base_h, base_a)
+    base_p = result_probabilities(base_h, base_a)
     for k, name in enumerate(OUTCOMES):
         matches[f"p_{name}"] = model_p[:, k]
         matches[f"baseline_p_{name}"] = base_p[:, k]
@@ -562,7 +572,8 @@ def title_scores(title: pd.DataFrame, n_sims: int) -> pd.DataFrame:
 
 def rolling_origin_backtest(results: pd.DataFrame, test_seasons: list[int],
                             matchweeks=DEFAULT_ORIGIN_MATCHWEEKS,
-                            n_sims: int = 2000, seed: int = 0, dixon_coles: bool = False):
+                            n_sims: int = 2000, seed: int = 0, dixon_coles: bool = False,
+                            path_simulation: bool = True):
     """Forecast each test season from several matchweeks, each time using only what was known.
 
     Returns (matches, titles): every remaining-match forecast, and one scored title
@@ -574,7 +585,7 @@ def rolling_origin_backtest(results: pd.DataFrame, test_seasons: list[int],
     for season in test_seasons:
         for matchweek in matchweeks:
             matches, title = forecast_from_origin(results, season, matchweek, n_sims, seed,
-                                                  dixon_coles)
+                                                  dixon_coles, path_simulation)
             match_parts.append(matches)
             title_parts.append(title)
     matches = pd.concat(match_parts, ignore_index=True)
@@ -584,9 +595,10 @@ def rolling_origin_backtest(results: pd.DataFrame, test_seasons: list[int],
 
 def rolling_origin_report(results: pd.DataFrame, test_seasons: list[int],
                           matchweeks=DEFAULT_ORIGIN_MATCHWEEKS, n_sims: int = 2000,
-                          dixon_coles: bool = False):
+                          dixon_coles: bool = False, path_simulation: bool = True):
     matches, titles = rolling_origin_backtest(results, test_seasons, matchweeks, n_sims,
-                                              dixon_coles=dixon_coles)
+                                              dixon_coles=dixon_coles,
+                                              path_simulation=path_simulation)
     print(f"\nROLLING-ORIGIN BACKTEST — {len(test_seasons)} seasons x {len(matchweeks)} "
           f"origins (matchweeks {', '.join(map(str, matchweeks))}), {n_sims} simulations each")
     print("Each forecast uses only results up to its origin, like a live forecast would.")
@@ -797,41 +809,180 @@ def simulate_league(teams: list[str], standings: pd.DataFrame, future: pd.DataFr
     if n_sims <= 0:
         raise ValueError("n_sims must be positive")
     rng = np.random.default_rng(seed)
-    team_to_idx = {name: i for i, name in enumerate(teams)}
-    points = np.tile(standings["points"].to_numpy(dtype=np.int32), (n_sims, 1))
-    gf = np.tile(standings["gf"].to_numpy(dtype=np.int32), (n_sims, 1))
-    ga = np.tile(standings["ga"].to_numpy(dtype=np.int32), (n_sims, 1))
     future_hg = np.empty((len(future), n_sims), dtype=np.int16)
     future_ag = np.empty((len(future), n_sims), dtype=np.int16)
-
-    for k, row in enumerate(future.itertuples(index=False)):
-        i, j = team_to_idx[row.home], team_to_idx[row.away]
+    for k in range(len(future)):
         if rho:
-            hg, ag = sample_scores(lambdas_h[k], lambdas_a[k], rho, n_sims, rng)
+            future_hg[k], future_ag[k] = sample_scores(lambdas_h[k], lambdas_a[k], rho, n_sims, rng)
         else:
-            hg = rng.poisson(lambdas_h[k], size=n_sims)
-            ag = rng.poisson(lambdas_a[k], size=n_sims)
-        future_hg[k], future_ag[k] = hg, ag
+            future_hg[k] = rng.poisson(lambdas_h[k], size=n_sims)
+            future_ag[k] = rng.poisson(lambdas_a[k], size=n_sims)
+    return summarize_simulations(teams, standings, future, future_hg, future_ag, rng, played)
+
+
+def poisson_rates(model, X: np.ndarray) -> np.ndarray:
+    """Expected goals from a StandardScaler + PoissonRegressor pipeline, for an array of any
+    shape whose last axis is FEATURES. Same result and clipping as predict_goals, but works
+    on (simulations, fixtures, features) arrays without building DataFrames."""
+    scaler, regressor = model[0], model[-1]
+    z = (X - scaler.mean_) / scaler.scale_
+    return np.clip(np.exp(regressor.intercept_ + z @ regressor.coef_), 0.05, MAX_EXPECTED_GOALS)
+
+
+def sample_score_pairs(lh: np.ndarray, la: np.ndarray, rho: float, rng):
+    """One scoreline per element of the lh/la arrays (any shape).
+
+    With rho, independent Poisson draws are accepted with probability tau / max(tau), which
+    is exact Dixon-Coles sampling (rejection sampling); rejected draws are redrawn.
+    """
+    hg, ag = rng.poisson(lh), rng.poisson(la)
+    if not rho:
+        return hg, ag
+    shape = lh.shape
+    lh, la, hg, ag = lh.ravel(), la.ravel(), hg.ravel(), ag.ravel()
+    bound = np.maximum.reduce([1 - lh * la * rho, 1 + lh * rho, 1 + la * rho,
+                               np.full(lh.shape, 1 - rho), np.ones(lh.shape)])
+    todo = np.arange(lh.size)
+    while todo.size:
+        tau = low_score_factor(hg[todo], ag[todo], lh[todo], la[todo], rho)
+        rejected = todo[rng.uniform(size=todo.size) * bound[todo] > tau]
+        hg[rejected], ag[rejected] = rng.poisson(lh[rejected]), rng.poisson(la[rejected])
+        todo = rejected
+    return hg.reshape(shape), ag.reshape(shape)
+
+
+class SimulatedRatings:
+    """LiveRatings for many simulated seasons at once.
+
+    Elo is an array of shape (simulations, clubs). Form keeps each club's last five matches
+    in a ring buffer; how many matches are in it is the same in every simulation, because
+    every simulated season plays the same fixtures. Mirrors LiveRatings exactly.
+    """
+
+    def __init__(self, ratings: LiveRatings, teams: list[str], n_sims: int):
+        n_teams = len(teams)
+        self.elo = np.tile([ratings.elo.get(t, 1500.0) for t in teams], (n_sims, 1))
+        self.recent = np.zeros((3, n_sims, n_teams, 5))  # points, goals for, goals against
+        self.count = np.zeros(n_teams, dtype=int)
+        self.next_slot = np.zeros(n_teams, dtype=int)
+        for i, team in enumerate(teams):
+            history = ratings.form.get(team, TeamHistory())
+            for k, values in enumerate((history.points, history.goals_for,
+                                        history.goals_against)):
+                self.recent[k, :, i, :len(values)] = values
+            self.count[i] = len(history.points)
+            self.next_slot[i] = len(history.points) % 5
+
+    def _form(self, idx: np.ndarray) -> np.ndarray:
+        # TeamHistory.stats: shrunken mean with priors 1.35 points, 1.40 goals, weight 4.
+        priors = np.array([1.35, 1.40, 1.40])[:, None, None]
+        return (self.recent[:, :, idx, :].sum(axis=-1) + 4 * priors) / (self.count[idx] + 4)
+
+    def features(self, home: np.ndarray, away: np.ndarray) -> np.ndarray:
+        """Pre-match features, shape (simulations, fixtures, len(FEATURES))."""
+        helo, aelo = self.elo[:, home], self.elo[:, away]
+        (hppg, hgf, hga), (appg, agf, aga) = self._form(home), self._form(away)
+        columns = {
+            "elo_difference": (helo - aelo) / 400, "home_elo": (helo - 1500) / 400,
+            "away_elo": (aelo - 1500) / 400, "home_form_ppg": hppg, "away_form_ppg": appg,
+            "home_form_gf": hgf, "home_form_ga": hga, "away_form_gf": agf, "away_form_ga": aga,
+        }
+        return np.stack([columns[name] for name in FEATURES], axis=-1)
+
+    def record(self, home: np.ndarray, away: np.ndarray, hg: np.ndarray, ag: np.ndarray):
+        """Apply one day's results, shape (simulations, fixtures). Clubs must be distinct."""
+        win_value = np.where(hg > ag, 1.0, np.where(hg == ag, 0.5, 0.0))
+        expectation = 1.0 / (1.0 + 10 ** ((self.elo[:, away] - self.elo[:, home] - 65) / 400))
+        delta = 24 * (win_value - expectation)
+        self.elo[:, home] += delta
+        self.elo[:, away] -= delta
         draw = hg == ag
-        points[:, i] += 3 * (hg > ag) + draw
-        points[:, j] += 3 * (ag > hg) + draw
-        gf[:, i] += hg
-        ga[:, i] += ag
-        gf[:, j] += ag
-        ga[:, j] += hg
+        for clubs, pts, scored, conceded in ((home, 3 * (hg > ag) + draw, hg, ag),
+                                             (away, 3 * (ag > hg) + draw, ag, hg)):
+            slot = self.next_slot[clubs]
+            for k, values in enumerate((pts, scored, conceded)):
+                self.recent[k, :, clubs, slot] = values.T
+            self.count[clubs] = np.minimum(self.count[clubs] + 1, 5)
+            self.next_slot[clubs] = (slot + 1) % 5
+
+
+def simulate_league_path(teams: list[str], standings: pd.DataFrame, future: pd.DataFrame,
+                         models, ratings: LiveRatings, n_sims: int = 10000, seed: int = 42,
+                         played: pd.DataFrame | None = None, rho: float = 0.0,
+                         match_probabilities: bool = False) -> pd.DataFrame:
+    """Like simulate_league, but every simulated season updates Elo and form after each
+    simulated match, so later predictions react to earlier simulated results.
+
+    Fixtures are played in date order, and matches on the same date use the ratings from
+    before that date, as build_features does for real results. With match_probabilities,
+    each fixture's home/draw/away probabilities averaged over the simulated seasons are
+    stored in output.attrs["match_probabilities"] (one row per row of future).
+    """
+    if n_sims <= 0:
+        raise ValueError("n_sims must be positive")
+    rng = np.random.default_rng(seed)
+    future = future.reset_index(drop=True)
+    team_to_idx = {name: i for i, name in enumerate(teams)}
+    home = np.array([team_to_idx[t] for t in future["home"]], dtype=int)
+    away = np.array([team_to_idx[t] for t in future["away"]], dtype=int)
+    state = SimulatedRatings(ratings, teams, n_sims)
+    future_hg = np.empty((len(future), n_sims), dtype=np.int16)
+    future_ag = np.empty((len(future), n_sims), dtype=np.int16)
+    probs = np.empty((len(future), 3)) if match_probabilities else None
+
+    for day, fixtures in future.groupby("date", sort=True):
+        k = fixtures.index.to_numpy()
+        h, a = home[k], away[k]
+        if len(set(h) | set(a)) < 2 * len(k):
+            raise ValueError(f"A club has two fixtures on {day}; cannot order them.")
+        X = state.features(h, a)
+        lh, la = poisson_rates(models[0], X), poisson_rates(models[1], X)
+        hg, ag = sample_score_pairs(lh, la, rho, rng)
+        if probs is not None:
+            probs[k] = result_probabilities(lh.ravel(), la.ravel(), rho).reshape(
+                n_sims, len(k), 3).mean(axis=0)
+        state.record(h, a, hg, ag)
+        future_hg[k], future_ag[k] = hg.T, ag.T
+
+    output = summarize_simulations(teams, standings, future, future_hg, future_ag, rng, played)
+    if probs is not None:
+        output.attrs["match_probabilities"] = probs
+    return output
+
+
+def summarize_simulations(teams: list[str], standings: pd.DataFrame, future: pd.DataFrame,
+                          future_hg: np.ndarray, future_ag: np.ndarray, rng,
+                          played: pd.DataFrame | None = None) -> pd.DataFrame:
+    """Turn simulated scorelines (one row per future fixture, one column per simulated
+    season) into final tables, and summarize title chances, points and finishes."""
+    n_sims = future_hg.shape[1]
+    team_to_idx = {name: i for i, name in enumerate(teams)}
+    home = np.array([team_to_idx[t] for t in future["home"]], dtype=int)
+    away = np.array([team_to_idx[t] for t in future["away"]], dtype=int)
+    # Transposed (club, simulation) so np.add.at can add each fixture's row to its clubs.
+    points = np.tile(standings["points"].to_numpy(dtype=np.int32)[:, None], (1, n_sims))
+    gf = np.tile(standings["gf"].to_numpy(dtype=np.int32)[:, None], (1, n_sims))
+    ga = np.tile(standings["ga"].to_numpy(dtype=np.int32)[:, None], (1, n_sims))
+    draw = future_hg == future_ag
+    np.add.at(points, home, 3 * (future_hg > future_ag) + draw)
+    np.add.at(points, away, 3 * (future_ag > future_hg) + draw)
+    np.add.at(gf, home, future_hg)
+    np.add.at(ga, home, future_ag)
+    np.add.at(gf, away, future_ag)
+    np.add.at(ga, away, future_hg)
+    points, gf, ga = points.T, gf.T, ga.T
 
     gd = gf - ga
     goals = None
     if played is not None:
         known = {(team_to_idx[r.home], team_to_idx[r.away]): (int(r.hg), int(r.ag))
                  for r in played.itertuples(index=False)}
-        to_play = {(team_to_idx[r.home], team_to_idx[r.away]): k
-                   for k, r in enumerate(future.itertuples(index=False))}
+        to_play = {(h, a): k for k, (h, a) in enumerate(zip(home, away))}
 
-        def goals(s, home, away):
-            if (home, away) in known:
-                return known[(home, away)]
-            k = to_play.get((home, away))
+        def goals(s, h, a):
+            if (h, a) in known:
+                return known[(h, a)]
+            k = to_play.get((h, a))
             return None if k is None else (future_hg[k, s], future_ag[k, s])
 
     random_last_key = rng.uniform(size=points.shape)
@@ -860,7 +1011,7 @@ def simulate_league(teams: list[str], standings: pd.DataFrame, future: pd.DataFr
 def run(as_of: str, simulations: int, first_season: int, current_season: int,
         output_path: str | None, backtest_seasons: int = 5,
         origin_matchweeks=DEFAULT_ORIGIN_MATCHWEEKS, backtest_simulations: int = 2000,
-        dixon_coles: bool = False):
+        dixon_coles: bool = False, path_simulation: bool = True):
     cutoff = pd.Timestamp(as_of).normalize()
     results, fixtures = download_data(first_season, current_season)
     teams, current_played, future = prepare_schedule(results, fixtures, cutoff, current_season)
@@ -879,7 +1030,7 @@ def run(as_of: str, simulations: int, first_season: int, current_season: int,
     if origin_matchweeks:
         completed_seasons = results.loc[results.season < current_season]
         rolling_origin_report(completed_seasons, test_seasons, origin_matchweeks,
-                              backtest_simulations, dixon_coles)
+                              backtest_simulations, dixon_coles, path_simulation)
     models = fit_goal_models(history)
     rho = fit_low_score_correction(models, history) if dixon_coles else 0.0
     if dixon_coles:
@@ -899,8 +1050,12 @@ def run(as_of: str, simulations: int, first_season: int, current_season: int,
         lh, la = np.array([]), np.array([])
     else:
         lh, la = predict_goals(models, fixture_features)
-    summary = simulate_league(teams, standings, future, lh, la, n_sims=simulations,
-                              played=current_played, rho=rho)
+    if path_simulation and len(future):
+        summary = simulate_league_path(teams, standings, future, models, ratings,
+                                       n_sims=simulations, played=current_played, rho=rho)
+    else:
+        summary = simulate_league(teams, standings, future, lh, la, n_sims=simulations,
+                                  played=current_played, rho=rho)
     print(f"\nCHAMPIONSHIP PROJECTIONS AS OF {cutoff.date()}")
     print(f"Completed matches: {len(current_played)}, remaining fixtures: {len(future)}")
     show = summary.copy()
@@ -948,6 +1103,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--dixon-coles", action="store_true",
                         help="Add the Dixon-Coles low-score correction (off by default: it did "
                              "not improve the backtest on 2021/22-2025/26)")
+    parser.add_argument("--fixed-ratings", dest="path_simulation", action="store_false",
+                        help="Keep today's Elo and form for the whole rest of the season "
+                             "instead of updating them after every simulated match")
     return parser
 
 
@@ -955,7 +1113,7 @@ def main():
     args = build_parser().parse_args()
     run(args.as_of, args.simulations, args.first_season, args.current_season, args.output,
         args.backtest_seasons, args.origin_matchweeks, args.backtest_simulations,
-        args.dixon_coles)
+        args.dixon_coles, args.path_simulation)
 
 
 if __name__ == "__main__":

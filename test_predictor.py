@@ -515,3 +515,111 @@ def test_preseason_as_of_forecast_resets_form(monkeypatch):
     X = seen[-1]
     assert len(X) == 380
     assert np.allclose(X.home_form_ppg, 1.35)
+
+
+def test_simulated_ratings_match_live_ratings_day_by_day():
+    """The vectorized ratings used by the path simulation must update exactly like LiveRatings."""
+    import copy
+    from premier_league_predictor import FEATURES, SimulatedRatings
+    results = _synthetic_results()
+    before = results.loc[(results.season < 2025) | (results.date < "2025-10-01")]
+    after = results.loc[(results.season == 2025) & (results.date >= "2025-10-01")]
+    _, live = build_features(before)
+    teams = sorted(set(results.home) | set(results.away))
+    idx = {t: i for i, t in enumerate(teams)}
+    sim = SimulatedRatings(copy.deepcopy(live), teams, n_sims=3)
+    for _, day in list(after.groupby("date"))[:12]:
+        h = np.array([idx[t] for t in day.home])
+        a = np.array([idx[t] for t in day.away])
+        expected = np.array([[live.features(r.home, r.away)[f] for f in FEATURES]
+                             for r in day.itertuples()])
+        got = sim.features(h, a)
+        for s in range(3):  # every simulation saw the same results, so all match
+            assert np.allclose(got[s], expected)
+        for r in day.itertuples():
+            live.record(r.home, r.away, r.hg, r.ag)
+        goals = lambda col: np.tile(day[col].to_numpy(), (3, 1))
+        sim.record(h, a, goals("hg"), goals("ag"))
+
+
+def test_poisson_rates_equal_predict_goals():
+    from premier_league_predictor import FEATURES, poisson_rates
+    features = _synthetic_features()
+    models = fit_goal_models(features)
+    lh, la = predict_goals(models, features)
+    X = features[FEATURES].to_numpy()
+    assert np.allclose(poisson_rates(models[0], X), lh)
+    assert np.allclose(poisson_rates(models[1], X[None, :, :])[0], la)  # extra leading axis
+
+
+def test_vectorized_dixon_coles_sampler_matches_grid():
+    from premier_league_predictor import sample_score_pairs, score_matrix
+    rng = np.random.default_rng(8)
+    lh, la = np.full((400, 500), 1.1), np.full((400, 500), 0.9)
+    hg, ag = sample_score_pairs(lh, la, -0.2, rng)
+    assert hg.shape == lh.shape
+    grid = score_matrix(1.1, 0.9, -0.2)
+    for i, j in [(0, 0), (1, 1), (1, 0), (0, 1), (2, 0)]:
+        assert abs(np.mean((hg == i) & (ag == j)) - grid[i, j]) < 0.004
+
+
+def _path_inputs():
+    from synthetic_demo import make_data
+    from premier_league_predictor import prepare_schedule
+    history, played, fixtures = make_data()
+    observed = pd.concat([history, played], ignore_index=True)
+    features, ratings = build_features(observed)
+    teams, completed, remaining = prepare_schedule(observed, fixtures, played.date.max(), 2026)
+    return teams, current_standings(completed, teams), remaining, fit_goal_models(features), \
+        ratings, completed
+
+
+def test_path_simulation_is_valid_and_reports_match_probabilities():
+    from premier_league_predictor import simulate_league_path
+    teams, standings, remaining, models, ratings, completed = _path_inputs()
+    elo_before = dict(ratings.elo)
+    title = simulate_league_path(teams, standings, remaining, models, ratings, n_sims=300,
+                                 seed=2, played=completed, match_probabilities=True)
+    assert np.isclose(title.title_probability.sum(), 1.0)
+    assert (title.expected_final_points >= title.current_points).all()
+    probs = title.attrs["match_probabilities"]
+    assert probs.shape == (len(remaining), 3) and np.allclose(probs.sum(axis=1), 1)
+    assert dict(ratings.elo) == elo_before  # the real ratings are left untouched
+    # The first day's matches see only real results, so they match the fixed forecast.
+    first_day = (remaining.date == remaining.date.min()).to_numpy()
+    X = pd.DataFrame([ratings.features(r.home, r.away) for r in remaining.itertuples()])
+    fixed = result_probabilities(*predict_goals(models, X))
+    assert np.allclose(probs[first_day], fixed[first_day])
+    assert not np.allclose(probs[~first_day], fixed[~first_day])  # later ones have moved
+
+
+def test_path_simulation_spreads_outcomes_more_than_fixed_ratings():
+    """Ratings that react to simulated results let streaks compound, so final points vary
+    more than with frozen ratings (the point of path-dependent simulation)."""
+    from premier_league_predictor import simulate_league_path
+    teams, standings, remaining, models, ratings, completed = _path_inputs()
+    X = pd.DataFrame([ratings.features(r.home, r.away) for r in remaining.itertuples()])
+    lh, la = predict_goals(models, X)
+    fixed = simulate_league(teams, standings, remaining, lh, la, n_sims=2000, seed=3)
+    path = simulate_league_path(teams, standings, remaining, models, ratings, n_sims=2000, seed=3)
+    spread = lambda t: (t.p95_points - t.p05_points).mean()
+    assert spread(path) > spread(fixed)
+
+
+def test_origin_forecast_with_path_simulation_uses_averaged_match_probabilities():
+    import premier_league_predictor as plp
+    results = _synthetic_results()
+    fixed, _ = plp.forecast_from_origin(results, 2024, 10, n_sims=200, path_simulation=False)
+    path, title = plp.forecast_from_origin(results, 2024, 10, n_sims=200)  # path is default
+    cols = ["p_home", "p_draw", "p_away"]
+    assert np.allclose(path[cols].sum(axis=1), 1)
+    assert np.isclose(title.title_probability.sum(), 1.0)
+    first_day = (path.date == path.date.min()).to_numpy()
+    assert np.allclose(path.loc[first_day, cols], fixed.loc[first_day, cols])
+    assert not np.allclose(path.loc[~first_day, cols], fixed.loc[~first_day, cols])
+
+
+def test_cli_path_simulation_on_by_default():
+    from premier_league_predictor import build_parser
+    assert build_parser().parse_args([]).path_simulation is True
+    assert build_parser().parse_args(["--fixed-ratings"]).path_simulation is False
