@@ -17,7 +17,8 @@ import warnings
 
 import numpy as np
 import pandas as pd
-from scipy.stats import skellam
+from scipy.optimize import minimize_scalar
+from scipy.stats import poisson, skellam
 from sklearn.linear_model import PoissonRegressor
 from sklearn.metrics import accuracy_score, log_loss, mean_absolute_error
 from sklearn.pipeline import make_pipeline
@@ -212,18 +213,80 @@ def fit_goal_models(training: pd.DataFrame):
 
 def predict_goals(models, X: pd.DataFrame):
     # PoissonRegressor produces strictly positive means.
-    h = np.clip(models[0].predict(X[FEATURES]), 0.05, 5.5)
-    a = np.clip(models[1].predict(X[FEATURES]), 0.05, 5.5)
+    h = np.clip(models[0].predict(X[FEATURES]), 0.05, MAX_EXPECTED_GOALS)
+    a = np.clip(models[1].predict(X[FEATURES]), 0.05, MAX_EXPECTED_GOALS)
     return h, a
 
 
-def result_probabilities(lh, la):
-    """Exact 1X2 outcome probabilities given independent Poisson goal counts."""
+def result_probabilities(lh, la, rho: float = 0.0):
+    """Exact 1X2 outcome probabilities given Poisson goal counts.
+
+    rho is the Dixon-Coles low-score correction (0 means independent goals). It only
+    reweights the 0-0, 0-1, 1-0 and 1-1 scorelines, which shifts exactly
+    2*rho*lh*la*exp(-lh-la) of probability between draw and home/away (half each).
+    """
+    lh, la = np.asarray(lh, dtype=float), np.asarray(la, dtype=float)
     p_home = 1.0 - skellam.cdf(0, lh, la)
     p_draw = skellam.pmf(0, lh, la)
     p_away = skellam.cdf(-1, lh, la)
+    if rho:
+        shift = rho * lh * la * np.exp(-lh - la)
+        p_home, p_draw, p_away = p_home + shift, p_draw - 2 * shift, p_away + shift
     p = np.column_stack([p_home, p_draw, p_away])
     return p / p.sum(axis=1, keepdims=True)
+
+
+# Expected goals are clipped to MAX_EXPECTED_GOALS, so these rho bounds keep every
+# adjusted low-score probability non-negative for any prediction.
+MAX_EXPECTED_GOALS = 5.5
+RHO_BOUNDS = (-1 / MAX_EXPECTED_GOALS + 1e-6, 1 / MAX_EXPECTED_GOALS**2 - 1e-6)
+MAX_SIMULATED_GOALS = 15  # truncation of the score grid when sampling with rho
+
+
+def low_score_factor(hg, ag, lh, la, rho):
+    """Dixon-Coles tau: how much rho scales the chance of each scoreline (1 above 1-1)."""
+    hg, ag = np.asarray(hg), np.asarray(ag)
+    return np.select(
+        [(hg == 0) & (ag == 0), (hg == 0) & (ag == 1), (hg == 1) & (ag == 0), (hg == 1) & (ag == 1)],
+        [1 - lh * la * rho, 1 + lh * rho, 1 + la * rho, np.full(np.shape(lh), 1 - rho)],
+        default=1.0)
+
+
+def fit_dixon_coles_rho(lh, la, hg, ag) -> float:
+    """Maximum-likelihood rho given each match's expected goals.
+
+    Only the low-score factor depends on rho, so the Poisson part of the likelihood is
+    left out. A negative rho means more 0-0 and 1-1 results than independence predicts.
+    """
+    lh, la = np.asarray(lh, dtype=float), np.asarray(la, dtype=float)
+
+    def negative_log_likelihood(rho):
+        return -np.sum(np.log(low_score_factor(hg, ag, lh, la, rho)))
+
+    return float(minimize_scalar(negative_log_likelihood, bounds=RHO_BOUNDS,
+                                 method="bounded").x)
+
+
+def fit_low_score_correction(models, training: pd.DataFrame) -> float:
+    """Fit rho on the same matches the goal models were trained on."""
+    lh, la = predict_goals(models, training)
+    return fit_dixon_coles_rho(lh, la, training["hg"].to_numpy(), training["ag"].to_numpy())
+
+
+def score_matrix(lh: float, la: float, rho: float = 0.0) -> np.ndarray:
+    """P(home goals = i, away goals = j) for i, j up to MAX_SIMULATED_GOALS, summing to 1."""
+    goals = np.arange(MAX_SIMULATED_GOALS + 1)
+    grid = np.outer(poisson.pmf(goals, lh), poisson.pmf(goals, la))
+    grid[:2, :2] *= low_score_factor(*np.meshgrid([0, 1], [0, 1], indexing="ij"), lh, la, rho)
+    return grid / grid.sum()
+
+
+def sample_scores(lh: float, la: float, rho: float, size: int, rng):
+    """Draw `size` scorelines from the Dixon-Coles distribution of one match."""
+    cumulative = np.cumsum(score_matrix(lh, la, rho).ravel())
+    cells = np.minimum(np.searchsorted(cumulative, rng.uniform(size=size), side="right"),
+                       cumulative.size - 1)
+    return np.divmod(cells, MAX_SIMULATED_GOALS + 1)
 
 
 def target_labels(data: pd.DataFrame):
@@ -235,7 +298,7 @@ def season_label(start_year: int) -> str:
     return f"{start_year}/{(start_year + 1) % 100:02d}"
 
 
-def evaluate_season(rows: pd.DataFrame, test_season: int) -> dict:
+def evaluate_season(rows: pd.DataFrame, test_season: int, dixon_coles: bool = False) -> dict:
     """Train on all seasons before test_season, then score predictions for test_season.
 
     The baseline predicts every match with the training data's average home and away
@@ -246,8 +309,9 @@ def evaluate_season(rows: pd.DataFrame, test_season: int) -> dict:
     if len(test) == 0:
         raise ValueError(f"No test games in season {test_season}.")
     models = fit_goal_models(train)
+    rho = fit_low_score_correction(models, train) if dixon_coles else 0.0
     lh, la = predict_goals(models, test)
-    p = result_probabilities(lh, la)
+    p = result_probabilities(lh, la, rho)
     y = target_labels(test)
     actual_one_hot = np.eye(3)[y]
     baseline_h = np.full(len(test), train.hg.mean())
@@ -256,6 +320,7 @@ def evaluate_season(rows: pd.DataFrame, test_season: int) -> dict:
     return {
         "season": test_season,
         "matches": len(test),
+        "rho": rho,
         "accuracy": accuracy_score(y, np.argmax(p, axis=1)),
         "log_loss": log_loss(y, p, labels=[0, 1, 2]),
         "baseline_log_loss": log_loss(y, baseline_prob, labels=[0, 1, 2]),
@@ -290,16 +355,19 @@ def backtest_seasons_for(rows: pd.DataFrame, before_season: int, n_seasons: int)
     return testable[-n_seasons:]
 
 
-def rolling_backtest(rows: pd.DataFrame, test_seasons: list[int]) -> pd.DataFrame:
+def rolling_backtest(rows: pd.DataFrame, test_seasons: list[int],
+                     dixon_coles: bool = False) -> pd.DataFrame:
     """Evaluate each test season with a model trained only on the seasons before it."""
-    table = pd.DataFrame([evaluate_season(rows, s) for s in test_seasons]).set_index("season")
+    table = pd.DataFrame([evaluate_season(rows, s, dixon_coles)
+                          for s in test_seasons]).set_index("season")
     # Share of the baseline's error the model removes: above 0 means better than baseline.
     table["brier_skill"] = 1 - table["brier"] / table["baseline_brier"]
     return table
 
 
-def backtest_report(rows: pd.DataFrame, test_seasons: list[int]) -> pd.DataFrame:
-    table = rolling_backtest(rows, test_seasons)
+def backtest_report(rows: pd.DataFrame, test_seasons: list[int],
+                    dixon_coles: bool = False) -> pd.DataFrame:
+    table = rolling_backtest(rows, test_seasons, dixon_coles)
     show = table[["matches", "accuracy", "log_loss", "baseline_log_loss",
                   "brier", "baseline_brier", "brier_skill"]].copy()
     show.index = [season_label(s) for s in show.index]
@@ -355,7 +423,7 @@ def season_champion(season_results: pd.DataFrame,
 
 
 def forecast_from_origin(results: pd.DataFrame, season: int, matchweek: int,
-                         n_sims: int = 2000, seed: int = 0):
+                         n_sims: int = 2000, seed: int = 0, dixon_coles: bool = False):
     """Forecast the rest of a past season using only results known at the matchweek cutoff.
 
     This repeats what run() does live: ratings and goal models use results up to the
@@ -381,6 +449,7 @@ def forecast_from_origin(results: pd.DataFrame, season: int, matchweek: int,
     # Before the first match, observed data ends last season: still regress Elo and reset form.
     ratings.start_season(season)
     models = fit_goal_models(history)
+    rho = fit_low_score_correction(models, history) if dixon_coles else 0.0
     future_features = pd.DataFrame([ratings.features(row.home, row.away)
                                     for row in future.itertuples(index=False)])
     lh, la = predict_goals(models, future_features)
@@ -391,14 +460,14 @@ def forecast_from_origin(results: pd.DataFrame, season: int, matchweek: int,
     standings = current_standings(played, teams, deductions_as_of(season, cutoff))
     # The same seed for both runs, so differences come from the forecasts, not the dice.
     model_sim = simulate_league(teams, standings, future, lh, la, n_sims=n_sims, seed=seed,
-                                played=played)
+                                played=played, rho=rho)
     base_sim = simulate_league(teams, standings, future, base_h, base_a, n_sims=n_sims,
                                seed=seed, played=played)
 
     matches = future[["season", "date", "home", "away", "hg", "ag"]].copy()
     matches["matchweek"] = matchweek
     matches["outcome"] = target_labels(future)
-    model_p, base_p = result_probabilities(lh, la), result_probabilities(base_h, base_a)
+    model_p, base_p = result_probabilities(lh, la, rho), result_probabilities(base_h, base_a)
     for k, name in enumerate(OUTCOMES):
         matches[f"p_{name}"] = model_p[:, k]
         matches[f"baseline_p_{name}"] = base_p[:, k]
@@ -493,7 +562,7 @@ def title_scores(title: pd.DataFrame, n_sims: int) -> pd.DataFrame:
 
 def rolling_origin_backtest(results: pd.DataFrame, test_seasons: list[int],
                             matchweeks=DEFAULT_ORIGIN_MATCHWEEKS,
-                            n_sims: int = 2000, seed: int = 0):
+                            n_sims: int = 2000, seed: int = 0, dixon_coles: bool = False):
     """Forecast each test season from several matchweeks, each time using only what was known.
 
     Returns (matches, titles): every remaining-match forecast, and one scored title
@@ -504,7 +573,8 @@ def rolling_origin_backtest(results: pd.DataFrame, test_seasons: list[int],
     match_parts, title_parts = [], []
     for season in test_seasons:
         for matchweek in matchweeks:
-            matches, title = forecast_from_origin(results, season, matchweek, n_sims, seed)
+            matches, title = forecast_from_origin(results, season, matchweek, n_sims, seed,
+                                                  dixon_coles)
             match_parts.append(matches)
             title_parts.append(title)
     matches = pd.concat(match_parts, ignore_index=True)
@@ -513,8 +583,10 @@ def rolling_origin_backtest(results: pd.DataFrame, test_seasons: list[int],
 
 
 def rolling_origin_report(results: pd.DataFrame, test_seasons: list[int],
-                          matchweeks=DEFAULT_ORIGIN_MATCHWEEKS, n_sims: int = 2000):
-    matches, titles = rolling_origin_backtest(results, test_seasons, matchweeks, n_sims)
+                          matchweeks=DEFAULT_ORIGIN_MATCHWEEKS, n_sims: int = 2000,
+                          dixon_coles: bool = False):
+    matches, titles = rolling_origin_backtest(results, test_seasons, matchweeks, n_sims,
+                                              dixon_coles=dixon_coles)
     print(f"\nROLLING-ORIGIN BACKTEST — {len(test_seasons)} seasons x {len(matchweeks)} "
           f"origins (matchweeks {', '.join(map(str, matchweeks))}), {n_sims} simulations each")
     print("Each forecast uses only results up to its origin, like a live forecast would.")
@@ -711,13 +783,16 @@ def rank_tables(points: np.ndarray, gd: np.ndarray, gf: np.ndarray, random_key: 
 
 def simulate_league(teams: list[str], standings: pd.DataFrame, future: pd.DataFrame,
                     lambdas_h: np.ndarray, lambdas_a: np.ndarray,
-                    n_sims: int = 10000, seed: int = 42, played: pd.DataFrame | None = None):
+                    n_sims: int = 10000, seed: int = 42, played: pd.DataFrame | None = None,
+                    rho: float = 0.0):
     """Vectorize independent scoreline draws across many simulated seasons.
 
     Pass the season's played matches as `played` to apply the head-to-head tiebreakers;
     without them only points, goal difference and goals scored are used. The share of
     simulated seasons whose champion the head-to-head step changed is stored in
     output.attrs["tiebreak_changed_champion"].
+    With rho != 0, scorelines come from the Dixon-Coles distribution instead of two
+    independent Poisson draws.
     """
     if n_sims <= 0:
         raise ValueError("n_sims must be positive")
@@ -731,8 +806,11 @@ def simulate_league(teams: list[str], standings: pd.DataFrame, future: pd.DataFr
 
     for k, row in enumerate(future.itertuples(index=False)):
         i, j = team_to_idx[row.home], team_to_idx[row.away]
-        hg = rng.poisson(lambdas_h[k], size=n_sims)
-        ag = rng.poisson(lambdas_a[k], size=n_sims)
+        if rho:
+            hg, ag = sample_scores(lambdas_h[k], lambdas_a[k], rho, n_sims, rng)
+        else:
+            hg = rng.poisson(lambdas_h[k], size=n_sims)
+            ag = rng.poisson(lambdas_a[k], size=n_sims)
         future_hg[k], future_ag[k] = hg, ag
         draw = hg == ag
         points[:, i] += 3 * (hg > ag) + draw
@@ -781,7 +859,8 @@ def simulate_league(teams: list[str], standings: pd.DataFrame, future: pd.DataFr
 
 def run(as_of: str, simulations: int, first_season: int, current_season: int,
         output_path: str | None, backtest_seasons: int = 5,
-        origin_matchweeks=DEFAULT_ORIGIN_MATCHWEEKS, backtest_simulations: int = 2000):
+        origin_matchweeks=DEFAULT_ORIGIN_MATCHWEEKS, backtest_simulations: int = 2000,
+        dixon_coles: bool = False):
     cutoff = pd.Timestamp(as_of).normalize()
     results, fixtures = download_data(first_season, current_season)
     teams, current_played, future = prepare_schedule(results, fixtures, cutoff, current_season)
@@ -793,12 +872,16 @@ def run(as_of: str, simulations: int, first_season: int, current_season: int,
                            ((results.season == current_season) & (results.date <= cutoff))]
     history, ratings = build_features(observed)
     test_seasons = backtest_seasons_for(history, current_season, backtest_seasons)
-    backtest_report(history, test_seasons)
+    backtest_report(history, test_seasons, dixon_coles)
     if origin_matchweeks:
         completed_seasons = results.loc[results.season < current_season]
         rolling_origin_report(completed_seasons, test_seasons, origin_matchweeks,
-                              backtest_simulations)
+                              backtest_simulations, dixon_coles)
     models = fit_goal_models(history)
+    rho = fit_low_score_correction(models, history) if dixon_coles else 0.0
+    if dixon_coles:
+        print(f"\nDixon-Coles low-score correction: rho = {rho:.3f} "
+              "(negative means more 0-0 and 1-1 than independent goals predict)")
     deductions = deductions_as_of(current_season, cutoff)
     if deductions:
         print(f"Points deductions applied: {deductions}")
@@ -814,7 +897,7 @@ def run(as_of: str, simulations: int, first_season: int, current_season: int,
     else:
         lh, la = predict_goals(models, fixture_features)
     summary = simulate_league(teams, standings, future, lh, la, n_sims=simulations,
-                              played=current_played)
+                              played=current_played, rho=rho)
     print(f"\nCHAMPIONSHIP PROJECTIONS AS OF {cutoff.date()}")
     print(f"Completed matches: {len(current_played)}, remaining fixtures: {len(future)}")
     show = summary.copy()
@@ -822,7 +905,7 @@ def run(as_of: str, simulations: int, first_season: int, current_season: int,
     print(show[["team", "played", "current_points", "expected_final_points",
                 "title_probability", "average_finish"]].round(2).to_string(index=False))
     if len(future):
-        probs = result_probabilities(lh, la)
+        probs = result_probabilities(lh, la, rho)
         print("\nNEXT FIVE UNPLAYED MATCHES (expected goals and outcome probabilities)")
         for i, row in enumerate(future.head(5).itertuples(index=False)):
             print(f"{str(row.date.date())} {row.home} vs {row.away}: "
@@ -859,13 +942,17 @@ def build_parser() -> argparse.ArgumentParser:
                              "%(default)s). Give the flag with no numbers to skip it.")
     parser.add_argument("--backtest-simulations", type=int, default=2000,
                         help="Simulated seasons per backtest forecast (default: %(default)s)")
+    parser.add_argument("--dixon-coles", action="store_true",
+                        help="Add the Dixon-Coles low-score correction (off by default: it did "
+                             "not improve the backtest on 2021/22-2025/26)")
     return parser
 
 
 def main():
     args = build_parser().parse_args()
     run(args.as_of, args.simulations, args.first_season, args.current_season, args.output,
-        args.backtest_seasons, args.origin_matchweeks, args.backtest_simulations)
+        args.backtest_seasons, args.origin_matchweeks, args.backtest_simulations,
+        args.dixon_coles)
 
 
 if __name__ == "__main__":

@@ -292,7 +292,7 @@ def test_preseason_origin_resets_form_before_forecasting(monkeypatch):
 
     monkeypatch.setattr(plp, "predict_goals", recording_predict)
     plp.forecast_from_origin(_synthetic_results(), 2024, 0, n_sims=100)
-    X = seen[0]
+    X = seen[-1]  # the last call predicts the remaining fixtures
     assert len(X) == 380
     assert np.allclose(X.home_form_ppg, 1.35)  # the no-games-yet form prior
 
@@ -420,3 +420,74 @@ def test_real_deduction_table_names_match_real_club_spellings():
     names = {team for events in real.values() for _, team, _ in events}
     assert names == {"Everton", "Nott'm Forest"}
     assert all(plp.clean_name(n) == n for n in names)
+
+
+def test_dixon_coles_probabilities_match_brute_force_score_grid():
+    from premier_league_predictor import score_matrix
+    lh, la = np.array([0.8, 1.6, 2.9]), np.array([0.7, 1.1, 0.4])
+    assert np.allclose(result_probabilities(lh, la, 0.0), result_probabilities(lh, la))
+    p = result_probabilities(lh, la, rho=-0.15)
+    for k in range(3):
+        grid = score_matrix(lh[k], la[k], rho=-0.15)
+        brute = [np.tril(grid, -1).sum(), np.trace(grid), np.triu(grid, 1).sum()]
+        assert np.allclose(p[k], brute, atol=1e-6)
+    # Negative rho means more draws than independent goals give.
+    assert (p[:, 1] > result_probabilities(lh, la)[:, 1]).all()
+
+
+def test_sampled_scores_follow_dixon_coles_grid():
+    from premier_league_predictor import sample_scores, score_matrix
+    rng = np.random.default_rng(3)
+    hg, ag = sample_scores(1.2, 0.9, -0.2, 200_000, rng)
+    grid = score_matrix(1.2, 0.9, -0.2)
+    for i, j in [(0, 0), (1, 1), (1, 0), (0, 1), (2, 1)]:
+        assert abs(np.mean((hg == i) & (ag == j)) - grid[i, j]) < 0.004
+
+
+def test_fit_dixon_coles_rho_recovers_true_value():
+    from premier_league_predictor import fit_dixon_coles_rho, sample_scores
+    rng = np.random.default_rng(5)
+    parts = []
+    for lh, la in [(1.0, 0.8), (1.5, 1.1), (2.2, 0.7), (1.3, 1.4)]:
+        hg, ag = sample_scores(lh, la, -0.12, 10_000, rng)
+        parts.append(pd.DataFrame({"lh": lh, "la": la, "hg": hg, "ag": ag}))
+    data = pd.concat(parts)
+    rho = fit_dixon_coles_rho(data.lh, data.la, data.hg, data.ag)
+    assert abs(rho - (-0.12)) < 0.03
+
+
+def test_independent_synthetic_goals_give_rho_near_zero():
+    from premier_league_predictor import fit_low_score_correction
+    features = _synthetic_features()
+    rho = fit_low_score_correction(fit_goal_models(features), features)
+    assert abs(rho) < 0.06
+
+
+def test_simulation_with_rho_is_valid():
+    from synthetic_demo import make_data
+    from premier_league_predictor import prepare_schedule
+    historical, current, fixtures = make_data()
+    teams, completed, remaining = prepare_schedule(
+        pd.concat([historical, current], ignore_index=True), fixtures,
+        current.date.max(), current_season=2026)
+    n = len(remaining)
+    title = simulate_league(teams, current_standings(completed, teams), remaining,
+                            np.full(n, 1.5), np.full(n, 1.1), n_sims=200, seed=4,
+                            played=completed, rho=-0.1)
+    assert np.isclose(title.title_probability.sum(), 1.0)
+    assert (title.expected_final_points >= title.current_points).all()
+
+
+def test_cli_dixon_coles_off_by_default():
+    from premier_league_predictor import build_parser
+    assert build_parser().parse_args([]).dixon_coles is False
+    assert build_parser().parse_args(["--dixon-coles"]).dixon_coles is True
+
+
+def test_origin_forecast_with_dixon_coles_runs():
+    import premier_league_predictor as plp
+    matches, title = plp.forecast_from_origin(_synthetic_results(), 2024, 20, n_sims=200,
+                                              dixon_coles=True)
+    probs = matches[["p_home", "p_draw", "p_away"]].to_numpy()
+    assert np.allclose(probs.sum(axis=1), 1)
+    assert np.isclose(title.title_probability.sum(), 1.0)

@@ -44,6 +44,7 @@ uv run python premier_league_predictor.py --as-of YYYY-MM-DD --simulations 10000
 - `--simulations 10000` generates 10,000 possible completions of the remaining schedule.
 - Before forecasting, it runs a **rolling backtest** on the last 5 completed seasons (change with `--backtest-seasons`). Each season is predicted by a model trained only on the seasons before it, and scored against a naive baseline that knows nothing about the teams. It then refits the models on all results known by the cutoff.
 - It also runs a **rolling-origin backtest** on those same seasons. Each past season is forecast from several points in it: matchweeks 0, 10, 20 and 30 by default (change with `--origin-matchweeks 5 15 25`, or give the flag with no numbers to skip it). Each forecast uses only the results known at that point, exactly like a live forecast. It scores the remaining-match predictions (Brier, log loss, calibration table) and the **title** forecast against the real champion. Each forecast runs `--backtest-simulations` seasons (default 2000).
+- `--dixon-coles` adds the Dixon–Coles low-score correction (see Key terms). It is off by default because it did not improve the backtest: on 2021/22–2025/26 the fitted ρ was only −0.03, match scores were unchanged, and title Brier was slightly worse (0.467 vs 0.460, averaged over 3 seeds). Run the forecast with and without it to compare.
 - It reports probabilities, average final points, finish position, and five next-fixture 1X2 forecasts; it exports a CSV.
 - A valid, complete 380-fixture schedule with precisely 20 clubs is required. If sources are unavailable or inconsistent, the script stops with an error instead of inventing matches.
 - It lists clubs that have no earlier seasons in the data; they start at an average Elo rating. Normally these are only promoted clubs. If more than 3 are listed, it warns: a club is probably spelled differently in the two sources, so add the missing spelling to `TEAM_ALIASES` in `premier_league_predictor.py`.
@@ -92,6 +93,7 @@ The real-data forecast is tested end to end with the download replaced by synthe
 - **Target:** full-time home and away goals (`FTHG`, `FTAG`).
 - **Features:** pre-match strength (Elo) and last-five match form. Never use final score, post-match shots, or final standings to predict a prior kickoff.
 - **Poisson GLM:** `log(expected_goals) = beta0 + beta1*x1 + ...`; predicts nonnegative mean goal rate per team.
+- **Dixon–Coles correction:** real matches end 0–0 and 1–1 a little more often than two independent Poisson counts predict. One extra parameter, ρ, reweights just the 0–0, 1–0, 0–1 and 1–1 scorelines; it is fitted by maximum likelihood on the training matches. Negative ρ means more low-scoring draws.
 - **Skellam:** difference of two independent Poisson counts; converts expected goals to home/draw/away probabilities.
 - **Monte Carlo:** repeatedly samples all remaining results and recalculates points, goal difference, goals scored, champion.
 - **Out-of-sample evaluation:** model sees only earlier seasons; evaluation uses a later, completely held-out season.
@@ -107,7 +109,7 @@ The real-data forecast is tested end to end with the download replaced by synthe
 ## Limits you should know before making claims
 
 1. Results and fixture data come from separate community/public providers with possible spelling, rescheduling or data-quality differences; check against an official source.
-2. Goal totals are treated as *conditionally independent* Poisson variables. This does not capture all game-state dependence, low-score correlations, or extra-Poisson variation.
+2. Goal totals are treated as *conditionally independent* Poisson variables (optionally with the Dixon–Coles low-score correction). This does not capture all game-state dependence or extra-Poisson variation. Draws are never forecast above about 30%, which the calibration table shows.
 3. The team's Elo and form are held fixed across projected future fixtures; the season simulation **does not retrain** performance estimates after every simulated match.
 4. Elo defaults for newly promoted clubs are crude, and historical Premier League data alone cannot fully calibrate promoted teams. Improve with Championship/transfer/player data.
 5. It does not include future injuries, lineups, schedule congestion, European games, manager changes, weather, or market odds.
