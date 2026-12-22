@@ -17,7 +17,7 @@ import warnings
 
 import numpy as np
 import pandas as pd
-from scipy.optimize import minimize_scalar
+from scipy.optimize import minimize, minimize_scalar
 from scipy.stats import poisson, skellam
 from sklearn.linear_model import PoissonRegressor
 from sklearn.metrics import accuracy_score, log_loss, mean_absolute_error
@@ -364,6 +364,115 @@ def season_label(start_year: int) -> str:
     return f"{start_year}/{(start_year + 1) % 100:02d}"
 
 
+# Prior for the hierarchical attack/defence model (extension 3), chosen by remaining-match
+# log loss on the validation seasons 2016/17-2020/21 (the result was flat near these values).
+# carryover: how much of last season's strength a club keeps; season_sd: typical change from
+# one season to the next; promoted_sd: how much promoted clubs differ from the average
+# promoted club; first_sd: spread of strengths in the first season of data.
+HIERARCHICAL_PRIOR = {"carryover": 1.0, "season_sd": 0.1, "promoted_sd": 0.25, "first_sd": 0.3}
+
+
+@dataclass
+class TeamStrengths:
+    """Fitted attack/defence strengths for one season (log scale, 0 = average)."""
+    season: int
+    base: float
+    home: float
+    attack: dict[str, float]
+    defence: dict[str, float]
+    promoted_attack: float
+    promoted_defence: float
+
+    def predict(self, matches: pd.DataFrame):
+        """Expected home and away goals; a club with no fitted strength counts as promoted."""
+        att = lambda t: self.attack.get(t, self.promoted_attack)
+        dfn = lambda t: self.defence.get(t, self.promoted_defence)
+        eh = [self.base + self.home + att(h) - dfn(a) for h, a in zip(matches.home, matches.away)]
+        ea = [self.base + att(a) - dfn(h) for h, a in zip(matches.home, matches.away)]
+        return (np.clip(np.exp(eh), 0.05, MAX_EXPECTED_GOALS),
+                np.clip(np.exp(ea), 0.05, MAX_EXPECTED_GOALS))
+
+
+def _strength_prior_links(team_seasons: list[tuple[str, int]], first_season: int):
+    """Split team-seasons into those continuing from last season (with the index of last
+    season's entry), promoted ones, and those in the first season of data."""
+    position = {ts: i for i, ts in enumerate(team_seasons)}
+    continuing, previous, promoted, first = [], [], [], []
+    for i, (team, season) in enumerate(team_seasons):
+        if season == first_season:
+            first.append(i)
+        elif (team, season - 1) in position:
+            continuing.append(i)
+            previous.append(position[(team, season - 1)])
+        else:
+            promoted.append(i)
+    return (np.array(continuing, dtype=int), np.array(previous, dtype=int),
+            np.array(promoted, dtype=int), np.array(first, dtype=int))
+
+
+def fit_team_strengths(results: pd.DataFrame, season: int, teams: list[str],
+                       prior: dict | None = None) -> TeamStrengths:
+    """Maximum a posteriori fit of per-season attack/defence strengths with partial pooling.
+
+    results: every match known at the cutoff (earlier seasons and this season so far).
+    teams: this season's clubs, which may have no matches yet (a pre-season forecast).
+    Each club-season's strength is drawn around carryover * its strength last season, or,
+    for a promoted club, around a promoted-club average that is fitted from all promoted
+    clubs: they borrow strength from each other. The fit uses L-BFGS with exact gradients.
+    """
+    prior = {**HIERARCHICAL_PRIOR, **(prior or {})}
+    gamma, season_sd = prior["carryover"], prior["season_sd"]
+    promoted_sd, first_sd = prior["promoted_sd"], prior["first_sd"]
+    data = results.loc[results.season <= season]
+    first_season = int(data.season.min()) if len(data) else season
+    team_seasons = sorted({(t, int(s)) for s, h, a in zip(data.season, data.home, data.away)
+                           for t in (h, a)} | {(t, season) for t in teams},
+                          key=lambda ts: (ts[1], ts[0]))
+    index = {ts: i for i, ts in enumerate(team_seasons)}
+    n = len(team_seasons)
+    hi = np.array([index[(h, int(s))] for h, s in zip(data.home, data.season)], dtype=int)
+    ai = np.array([index[(a, int(s))] for a, s in zip(data.away, data.season)], dtype=int)
+    hg, ag = data.hg.to_numpy(float), data.ag.to_numpy(float)
+    cont, prev, prom, first = _strength_prior_links(team_seasons, first_season)
+
+    def objective(theta):
+        base, home, prom_att, prom_def = theta[:4]
+        att, dfn = theta[4:4 + n], theta[4 + n:]
+        eh, ea = base + home + att[hi] - dfn[ai], base + att[ai] - dfn[hi]
+        lh, la = np.exp(eh), np.exp(ea)
+        value = np.sum(lh - hg * eh) + np.sum(la - ag * ea)  # Poisson, constants dropped
+        rh, ra = lh - hg, la - ag
+        grad = np.zeros_like(theta)
+        grad[0], grad[1] = rh.sum() + ra.sum(), rh.sum()
+        g_att = np.bincount(hi, rh, n) + np.bincount(ai, ra, n)
+        g_def = -np.bincount(ai, rh, n) - np.bincount(hi, ra, n)
+        for k, (vec, g, prom_mean) in enumerate(((att, g_att, prom_att), (dfn, g_def, prom_def))):
+            step = vec[cont] - gamma * vec[prev]
+            value += np.sum(step**2) / (2 * season_sd**2)
+            g[cont] += step / season_sd**2
+            np.add.at(g, prev, -gamma * step / season_sd**2)
+            gap = vec[prom] - prom_mean
+            value += np.sum(gap**2) / (2 * promoted_sd**2)
+            g[prom] += gap / promoted_sd**2
+            grad[2 + k] = -gap.sum() / promoted_sd**2 + prom_mean  # plus a N(0, 1) prior
+            value += prom_mean**2 / 2 + np.sum(vec[first]**2) / (2 * first_sd**2)
+            g[first] += vec[first] / first_sd**2
+        grad[4:4 + n], grad[4 + n:] = g_att, g_def
+        return value, grad
+
+    start = np.zeros(4 + 2 * n)
+    if len(data):
+        start[0] = np.log(max((hg.mean() + ag.mean()) / 2, 0.1))
+    fit = minimize(objective, start, jac=True, method="L-BFGS-B", options={"maxiter": 2000})
+    theta = fit.x
+    att, dfn = theta[4:4 + n], theta[4 + n:]
+    return TeamStrengths(
+        season=season, base=float(theta[0]), home=float(theta[1]),
+        attack={t: float(att[index[(t, season)]]) for t in teams},
+        defence={t: float(dfn[index[(t, season)]]) for t in teams},
+        promoted_attack=float(theta[2]), promoted_defence=float(theta[3]))
+
+
 @dataclass(frozen=True)
 class ModelSettings:
     """Choices about the goal model, kept together so every backtest and forecast uses the
@@ -371,6 +480,7 @@ class ModelSettings:
     features: tuple[str, ...] = tuple(FEATURES)
     half_life_days: float | None = None
     dixon_coles: bool = False
+    goal_model: str = "glm"  # "glm" (Elo and form features) or "hierarchical"
 
 
 FEATURE_SETS = {
@@ -386,6 +496,28 @@ def fit_model(training: pd.DataFrame, settings: ModelSettings):
     models = fit_goal_models(training, settings.features, settings.half_life_days)
     rho = fit_low_score_correction(models, training) if settings.dixon_coles else 0.0
     return models, rho
+
+
+def forecast_remaining(observed: pd.DataFrame, history: pd.DataFrame, ratings: "LiveRatings",
+                       season: int, teams: list[str], future: pd.DataFrame,
+                       settings: ModelSettings):
+    """Fit the chosen goal model on everything known at the cutoff and predict the remaining
+    fixtures. Returns (lh, la, rho, models). models is None for the hierarchical model: it
+    has no Elo or form to update, so it cannot use path-dependent simulation."""
+    if settings.goal_model == "hierarchical":
+        strengths = fit_team_strengths(observed, season, teams)
+        rho = 0.0
+        if settings.dixon_coles:
+            train_h, train_a = strengths.predict(observed)
+            rho = fit_dixon_coles_rho(train_h, train_a, observed.hg.to_numpy(),
+                                      observed.ag.to_numpy())
+        return (*strengths.predict(future), rho, None)
+    if settings.goal_model != "glm":
+        raise ValueError(f"Unknown goal model: {settings.goal_model}")
+    models, rho = fit_model(history, settings)
+    if future.empty:
+        return np.array([]), np.array([]), rho, models
+    return (*predict_goals(models, fixture_features(future, ratings)), rho, models)
 
 
 def fixture_rest_days(future: pd.DataFrame, ratings: "LiveRatings"):
@@ -420,6 +552,9 @@ def evaluate_season(rows: pd.DataFrame, test_season: int,
     The baseline predicts every match with the training data's average home and away
     goals, i.e. it knows about home advantage but nothing about the teams.
     """
+    if settings.goal_model != "glm":
+        raise ValueError("The season backtest updates Elo and form live, so it only works for "
+                         "the glm goal model; use the rolling-origin backtest instead.")
     train = rows.loc[rows.season < test_season]
     test = rows.loc[rows.season == test_season]
     if len(test) == 0:
@@ -567,15 +702,15 @@ def forecast_from_origin(results: pd.DataFrame, season: int, matchweek: int,
     history, ratings = build_features(observed)
     # Before the first match, observed data ends last season: still regress Elo and reset form.
     ratings.start_season(season)
-    models, rho = fit_model(history, settings)
-    lh, la = predict_goals(models, fixture_features(future, ratings))
+    lh, la, rho, models = forecast_remaining(observed, history, ratings, season, teams,
+                                             future, settings)
     base_h = np.full(len(future), history.hg.mean())
     base_a = np.full(len(future), history.ag.mean())
 
     # Only deductions announced by the cutoff; the real final table uses them all.
     standings = current_standings(played, teams, deductions_as_of(season, cutoff))
     # The same seed for both runs, so differences come from the forecasts, not the dice.
-    if path_simulation:
+    if path_simulation and models is not None:
         model_sim = simulate_league_path(teams, standings, future, models, ratings,
                                          n_sims=n_sims, seed=seed, played=played, rho=rho,
                                          match_probabilities=True)
@@ -1171,13 +1306,18 @@ def run(as_of: str, simulations: int, first_season: int, current_season: int,
     # and reset form, as a season that has started would have.
     ratings.start_season(current_season)
     test_seasons = backtest_seasons_for(history, current_season, backtest_seasons)
-    backtest_report(history, test_seasons, settings)
+    if settings.goal_model == "glm":
+        backtest_report(history, test_seasons, settings)
+    else:
+        print(f"\nSeason backtest skipped: it needs Elo and form, which the "
+              f"{settings.goal_model} model does not use. See the rolling-origin backtest.")
     if origin_matchweeks:
         completed_seasons = results.loc[results.season < current_season]
         rolling_origin_report(completed_seasons, test_seasons, origin_matchweeks,
                               backtest_simulations, settings, path_simulation)
     check_shots_available(current_played, settings)
-    models, rho = fit_model(history, settings)
+    lh, la, rho, models = forecast_remaining(observed, history, ratings, current_season, teams,
+                                             future, settings)
     if settings.dixon_coles:
         print(f"\nDixon-Coles low-score correction: rho = {rho:.3f} "
               "(negative means more 0-0 and 1-1 than independent goals predict)")
@@ -1185,12 +1325,8 @@ def run(as_of: str, simulations: int, first_season: int, current_season: int,
     if deductions:
         print(f"Points deductions applied: {deductions}")
     standings = current_standings(current_played, teams, deductions)
-    if future.empty:
-        # A completed season: output an exact champion instead of predicting with no fixtures.
-        lh, la = np.array([]), np.array([])
-    else:
-        lh, la = predict_goals(models, fixture_features(future, ratings))
-    if path_simulation and len(future):
+    # With no fixtures left (a completed season) the simulation just reports the champion.
+    if path_simulation and models is not None and len(future):
         summary = simulate_league_path(teams, standings, future, models, ratings,
                                        n_sims=simulations, played=current_played, rho=rho)
     else:
@@ -1246,6 +1382,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--features", choices=sorted(FEATURE_SETS), default="base",
                         help="Pre-match features: base (Elo and goal form), rest (+ rest days), "
                              "shots (+ shots-on-target form), all (default: %(default)s)")
+    parser.add_argument("--goal-model", choices=["glm", "hierarchical"], default="glm",
+                        help="glm: Poisson regression on Elo and form (default); hierarchical: "
+                             "per-season attack/defence strengths with partial pooling")
     parser.add_argument("--half-life-days", type=float, default=None,
                         help="Down-weight older training matches: one this many days older "
                              "counts half (default: all matches weigh the same)")
@@ -1264,7 +1403,8 @@ def main():
 
 def settings_from_args(args) -> ModelSettings:
     return ModelSettings(features=FEATURE_SETS[args.features],
-                         half_life_days=args.half_life_days, dixon_coles=args.dixon_coles)
+                         half_life_days=args.half_life_days, dixon_coles=args.dixon_coles,
+                         goal_model=args.goal_model)
 
 
 if __name__ == "__main__":

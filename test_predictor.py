@@ -780,3 +780,109 @@ def test_download_reads_shots_and_tolerates_missing_columns(monkeypatch):
     by_season = results.set_index("season")
     assert by_season.loc[2024, "hst"] == 7 and by_season.loc[2024, "ast"] == 2
     assert np.isnan(by_season.loc[2023, "hst"]) and np.isnan(by_season.loc[2025, "hst"])
+
+
+def test_hierarchical_gradient_matches_numerical(monkeypatch):
+    """L-BFGS relies on the hand-written gradient; check it against finite differences."""
+    from scipy.optimize import approx_fprime
+    import premier_league_predictor as plp
+    captured = {}
+    real_minimize = plp.minimize
+
+    def spy(fun, x0, **kwargs):
+        captured["fun"], captured["size"] = fun, x0.size
+        return real_minimize(fun, x0, **kwargs)
+
+    monkeypatch.setattr(plp, "minimize", spy)
+    results = _synthetic_results()
+    results = results.loc[~((results.season == 2023) &
+                            results.home.isin(["Club 19", "Club 20"]))]  # creates "promotions"
+    plp.fit_team_strengths(results, 2025, sorted(set(results.home)))
+    x = np.random.default_rng(0).normal(0, 0.2, captured["size"])
+    value, grad = captured["fun"](x)
+    numerical = approx_fprime(x, lambda t: captured["fun"](t)[0], 1e-6)
+    assert np.max(np.abs(numerical - grad)) < 1e-5 * np.max(np.abs(numerical))
+
+
+def test_hierarchical_recovers_synthetic_strengths():
+    from scipy.stats import spearmanr
+    from premier_league_predictor import fit_team_strengths
+    results = _synthetic_results()
+    teams = sorted(set(results.home))
+    st = fit_team_strengths(results, 2025, teams)
+    true_skill = np.linspace(0.48, -0.48, 20)  # Club 01 strongest, as in synthetic_demo
+    assert spearmanr([st.attack[t] for t in teams], true_skill).statistic > 0.8
+    assert spearmanr([st.defence[t] for t in teams], true_skill).statistic > 0.8
+    assert abs(st.home - 0.26) < 0.06  # synthetic home effect: 0.31 + 0.15 - 0.20
+
+
+def test_promoted_clubs_borrow_strength_from_earlier_promoted_clubs():
+    """If promoted clubs have always been weak, a new promoted club starts weak too."""
+    from premier_league_predictor import fit_team_strengths
+    rng = np.random.default_rng(1)
+    rows = []
+    for season in range(2020, 2025):
+        regulars = [f"R{i}" for i in range(6)]
+        promoted = [f"P{season}_{i}" for i in range(2)]  # new clubs every season
+        for h in regulars + promoted:
+            for a in regulars + promoted:
+                if h != a:
+                    weak_h, weak_a = h.startswith("P"), a.startswith("P")
+                    rows.append({"season": season, "date": pd.Timestamp(f"{season}-09-01"),
+                                 "home": h, "away": a,
+                                 "hg": rng.poisson(1.5 * (0.5 if weak_h else 1) * (1.6 if weak_a else 1)),
+                                 "ag": rng.poisson(1.1 * (0.5 if weak_a else 1) * (1.6 if weak_h else 1))})
+    results = pd.DataFrame(rows)
+    teams = [f"R{i}" for i in range(6)] + ["Newcomer"]
+    st = fit_team_strengths(results, 2025, teams)  # pre-season: no 2025 matches yet
+    assert st.promoted_attack < -0.2 and st.promoted_defence < -0.2
+    assert st.attack["Newcomer"] < min(st.attack[f"R{i}"] for i in range(6))
+    lh, la = st.predict(pd.DataFrame({"home": ["R0", "Newcomer"], "away": ["Newcomer", "R0"]}))
+    assert lh[0] > lh[1] and la[1] > la[0]
+
+
+def test_hierarchical_forecast_uses_only_results_known_at_cutoff(monkeypatch):
+    import premier_league_predictor as plp
+    seen = []
+    real_fit = plp.fit_team_strengths
+
+    def recording_fit(results, season, teams, prior=None):
+        seen.append((results.date.max(), len(teams)))
+        return real_fit(results, season, teams, prior)
+
+    monkeypatch.setattr(plp, "fit_team_strengths", recording_fit)
+    settings = plp.ModelSettings(goal_model="hierarchical")
+    matches, title = plp.forecast_from_origin(_synthetic_results(), 2024, 20, n_sims=200,
+                                              settings=settings)  # path flag is ignored
+    assert seen == [(title.cutoff.iloc[0], 20)]
+    assert np.allclose(matches[["p_home", "p_draw", "p_away"]].sum(axis=1), 1)
+    assert np.isclose(title.title_probability.sum(), 1.0)
+    # Pre-season, with no match of the season known yet, it still forecasts every club.
+    _, preseason = plp.forecast_from_origin(_synthetic_results(), 2024, 0, n_sims=200,
+                                            settings=settings)
+    assert len(preseason) == 20
+
+
+def test_season_backtest_refuses_hierarchical_model():
+    import premier_league_predictor as plp
+    with pytest.raises(ValueError, match="rolling-origin"):
+        plp.evaluate_season(_synthetic_features(), 2025,
+                            plp.ModelSettings(goal_model="hierarchical"))
+
+
+def test_run_end_to_end_with_hierarchical_model(monkeypatch, capsys):
+    import premier_league_predictor as plp
+    from synthetic_demo import make_data
+    history, played, fixtures = make_data()
+    monkeypatch.setattr(plp, "download_data",
+                        lambda first, current: (pd.concat([history, played], ignore_index=True),
+                                                fixtures))
+    summary = plp.run(str(played.date.max().date()), 200, 2022, 2026, None,
+                      backtest_seasons=1, origin_matchweeks=(10,), backtest_simulations=100,
+                      settings=plp.ModelSettings(goal_model="hierarchical"))
+    printed = capsys.readouterr().out
+    assert "Season backtest skipped" in printed
+    assert "ROLLING-ORIGIN BACKTEST" in printed
+    assert np.isclose(summary.title_probability.sum(), 1.0)
+    args = plp.build_parser().parse_args(["--goal-model", "hierarchical"])
+    assert plp.settings_from_args(args).goal_model == "hierarchical"
