@@ -741,9 +741,11 @@ def test_origin_forecast_with_all_features_and_decay_runs():
 
 def test_cli_builds_model_settings():
     from premier_league_predictor import FEATURE_SETS, ModelSettings, build_parser, settings_from_args
-    assert settings_from_args(build_parser().parse_args([])) == ModelSettings()
-    args = build_parser().parse_args(["--features", "shots", "--half-life-days", "730",
-                                      "--dixon-coles"])
+    # The command line defaults to the hierarchical model, the best in the comparison.
+    assert settings_from_args(build_parser().parse_args([])) == ModelSettings(model="hierarchical")
+    assert settings_from_args(build_parser().parse_args(["--model", "glm"])) == ModelSettings()
+    args = build_parser().parse_args(["--model", "glm", "--features", "shots",
+                                      "--half-life-days", "730", "--dixon-coles"])
     assert settings_from_args(args) == ModelSettings(FEATURE_SETS["shots"], 730.0, True)
 
 
@@ -851,7 +853,7 @@ def test_hierarchical_forecast_uses_only_results_known_at_cutoff(monkeypatch):
         return real_fit(results, season, teams, prior)
 
     monkeypatch.setattr(plp, "fit_team_strengths", recording_fit)
-    settings = plp.ModelSettings(goal_model="hierarchical")
+    settings = plp.ModelSettings(model="hierarchical")
     matches, title = plp.forecast_from_origin(_synthetic_results(), 2024, 20, n_sims=200,
                                               settings=settings)  # path flag is ignored
     assert seen == [(title.cutoff.iloc[0], 20)]
@@ -867,7 +869,7 @@ def test_season_backtest_refuses_hierarchical_model():
     import premier_league_predictor as plp
     with pytest.raises(ValueError, match="rolling-origin"):
         plp.evaluate_season(_synthetic_features(), 2025,
-                            plp.ModelSettings(goal_model="hierarchical"))
+                            plp.ModelSettings(model="hierarchical"))
 
 
 def test_run_end_to_end_with_hierarchical_model(monkeypatch, capsys):
@@ -879,10 +881,100 @@ def test_run_end_to_end_with_hierarchical_model(monkeypatch, capsys):
                                                 fixtures))
     summary = plp.run(str(played.date.max().date()), 200, 2022, 2026, None,
                       backtest_seasons=1, origin_matchweeks=(10,), backtest_simulations=100,
-                      settings=plp.ModelSettings(goal_model="hierarchical"))
+                      settings=plp.ModelSettings(model="hierarchical"))
     printed = capsys.readouterr().out
     assert "Season backtest skipped" in printed
     assert "ROLLING-ORIGIN BACKTEST" in printed
     assert np.isclose(summary.title_probability.sum(), 1.0)
-    args = plp.build_parser().parse_args(["--goal-model", "hierarchical"])
-    assert plp.settings_from_args(args).goal_model == "hierarchical"
+    args = plp.build_parser().parse_args(["--model", "hierarchical"])
+    assert plp.settings_from_args(args).model == "hierarchical"
+
+
+@pytest.mark.parametrize("name", ["logistic", "xgboost", "catboost"])
+def test_classifiers_learn_that_stronger_clubs_win_more(name):
+    from premier_league_predictor import ModelSettings, classifier_probabilities, fit_classifier
+    from synthetic_demo import make_data
+    history, played, _ = make_data()
+    features, ratings = build_features(pd.concat([history, played], ignore_index=True))
+    settings = ModelSettings(model=name)
+    classifier = fit_classifier(features, settings)
+    matches = pd.DataFrame([ratings.features("Club 01", "Club 20"),
+                            ratings.features("Club 20", "Club 01")])
+    p = classifier_probabilities(classifier, matches, settings.features)
+    assert p.shape == (2, 3) and np.allclose(p.sum(axis=1), 1)
+    assert p[0, 0] > p[1, 0]  # strong club at home wins more often than weak club at home
+    assert p[1, 2] > p[0, 2]  # and strong visitor wins more often than weak visitor
+
+
+def test_outcome_simulation_follows_classifier_and_keeps_scorelines_consistent():
+    from premier_league_predictor import simulate_league_outcomes
+    import premier_league_predictor as plp
+    teams = ["A", "B"]
+    standings = pd.DataFrame({"points": [0, 0], "gf": [0, 0], "ga": [0, 0], "played": [0, 0]},
+                             index=teams)
+    future = pd.DataFrame({"date": pd.to_datetime(["2024-08-10", "2024-08-17"]),
+                           "home": ["A", "B"], "away": ["B", "A"]})
+    captured = {}
+    real = plp.summarize_simulations
+
+    def spy(teams, standings, future, hg, ag, rng, played=None):
+        captured["hg"], captured["ag"] = hg, ag
+        return real(teams, standings, future, hg, ag, rng, played)
+
+    plp.summarize_simulations = spy
+    try:
+        probs = np.array([[1.0, 0.0, 0.0], [0.2, 0.3, 0.5]])
+        title = simulate_league_outcomes(teams, standings, future, probs,
+                                         np.array([1.4, 1.4]), np.array([1.1, 1.1]),
+                                         n_sims=20000, seed=5)
+    finally:
+        plp.summarize_simulations = real
+    hg, ag = captured["hg"], captured["ag"]
+    assert (hg[0] > ag[0]).all()  # a certain home win is always a home win
+    shares = [np.mean(hg[1] > ag[1]), np.mean(hg[1] == ag[1]), np.mean(hg[1] < ag[1])]
+    assert np.allclose(shares, probs[1], atol=0.01)
+    assert np.isclose(title.title_probability.sum(), 1.0)
+
+
+def test_classifier_origin_forecast_trains_only_on_known_results(monkeypatch):
+    import premier_league_predictor as plp
+    seen = []
+    real_fit = plp.fit_classifier
+
+    def recording_fit(training, settings, params=None):
+        seen.append(training.date.max())
+        return real_fit(training, settings, params)
+
+    monkeypatch.setattr(plp, "fit_classifier", recording_fit)
+    matches, title = plp.forecast_from_origin(_synthetic_results(), 2024, 20, n_sims=200,
+                                              settings=plp.ModelSettings(model="logistic"))
+    assert seen == [title.cutoff.iloc[0]]
+    assert np.allclose(matches[["p_home", "p_draw", "p_away"]].sum(axis=1), 1)
+    assert np.isclose(title.title_probability.sum(), 1.0)
+
+
+def test_season_backtest_works_for_classifiers():
+    import premier_league_predictor as plp
+    score = plp.evaluate_season(_synthetic_features(), 2025, plp.ModelSettings(model="logistic"))
+    assert score["matches"] == 380 and score["log_loss"] < score["baseline_log_loss"]
+
+
+def test_compare_models_scores_every_candidate_on_the_same_backtest():
+    import premier_league_predictor as plp
+    candidates = {"glm": (plp.ModelSettings(), False),
+                  "logistic": (plp.ModelSettings(model="logistic"), False)}
+    table = plp.compare_models(_synthetic_results(), [2024, 2025], matchweeks=[10],
+                               n_sims=100, candidates=candidates)
+    assert list(table.index) == ["baseline (average goals)", "glm", "logistic"]
+    assert (table.loc[["glm", "logistic"], "match_log_loss"] <
+            table.loc["baseline (average goals)", "match_log_loss"]).all()
+    assert table["favourite_won"].between(0, 1).all()
+    assert set(plp.model_candidates()) == {"glm, fixed ratings", "glm, path simulation",
+                                           "hierarchical", "logistic", "xgboost", "catboost"}
+
+
+def test_cli_model_choices_and_compare_flag():
+    from premier_league_predictor import build_parser, settings_from_args
+    args = build_parser().parse_args(["--model", "xgboost", "--compare-models"])
+    assert settings_from_args(args).model == "xgboost" and args.compare_models
+    assert build_parser().parse_args([]).compare_models is False

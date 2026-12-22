@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 from collections import defaultdict
 from dataclasses import dataclass, field
+from typing import NamedTuple
 from datetime import date, timedelta
 from pathlib import Path
 import warnings
@@ -19,7 +20,7 @@ import numpy as np
 import pandas as pd
 from scipy.optimize import minimize, minimize_scalar
 from scipy.stats import poisson, skellam
-from sklearn.linear_model import PoissonRegressor
+from sklearn.linear_model import LogisticRegression, PoissonRegressor
 from sklearn.metrics import accuracy_score, log_loss, mean_absolute_error
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
@@ -480,7 +481,9 @@ class ModelSettings:
     features: tuple[str, ...] = tuple(FEATURES)
     half_life_days: float | None = None
     dixon_coles: bool = False
-    goal_model: str = "glm"  # "glm" (Elo and form features) or "hierarchical"
+    # "glm": Poisson regression on Elo and form; "hierarchical": attack/defence strengths;
+    # or one of CLASSIFIERS, which predict home/draw/away directly from the same features.
+    model: str = "glm"
 
 
 FEATURE_SETS = {
@@ -491,6 +494,45 @@ FEATURE_SETS = {
 }
 
 
+# Outcome classifiers (extension 5). Hyperparameters were chosen by remaining-match log loss
+# on the validation seasons 2016/17-2020/21; the simplest settings tried did best.
+CLASSIFIERS = ("logistic", "xgboost", "catboost")
+CLASSIFIER_PARAMS = {
+    "logistic": {"alpha": 10.0},  # = C 0.1; scikit-learn 1.10 renamed C to alpha = 1/C
+    "xgboost": {"max_depth": 2, "n_estimators": 150, "learning_rate": 0.03},
+    "catboost": {"depth": 3, "iterations": 300, "learning_rate": 0.03},
+}
+
+
+def make_classifier(name: str, params: dict | None = None):
+    """A fresh, unfitted home/draw/away classifier. xgboost and catboost are imported only
+    when used, so the Poisson models don't need them."""
+    params = {**CLASSIFIER_PARAMS[name], **(params or {})}
+    if name == "logistic":
+        return make_pipeline(StandardScaler(), LogisticRegression(max_iter=2000, **params))
+    if name == "xgboost":
+        from xgboost import XGBClassifier
+        return XGBClassifier(objective="multi:softprob", subsample=0.8, min_child_weight=5,
+                             random_state=0, n_jobs=4, **params)
+    if name == "catboost":
+        from catboost import CatBoostClassifier
+        return CatBoostClassifier(loss_function="MultiClass", random_seed=0, verbose=0,
+                                  thread_count=4, allow_writing_files=False, **params)
+    raise ValueError(f"Unknown classifier: {name}")
+
+
+def fit_classifier(training: pd.DataFrame, settings: "ModelSettings", params: dict | None = None):
+    classifier = make_classifier(settings.model, params)
+    classifier.fit(training[list(settings.features)].to_numpy(), target_labels(training))
+    return classifier
+
+
+def classifier_probabilities(classifier, X: pd.DataFrame, features) -> np.ndarray:
+    """Home/draw/away probabilities, columns in that order."""
+    probs = classifier.predict_proba(X[list(features)].to_numpy())
+    return probs[:, np.argsort(classifier.classes_)]
+
+
 def fit_model(training: pd.DataFrame, settings: ModelSettings):
     """Fit the goal models and, if asked, the Dixon-Coles rho. Returns (models, rho)."""
     models = fit_goal_models(training, settings.features, settings.half_life_days)
@@ -498,26 +540,44 @@ def fit_model(training: pd.DataFrame, settings: ModelSettings):
     return models, rho
 
 
+class RemainingForecast(NamedTuple):
+    """Predictions for the remaining fixtures from one fitted model.
+
+    lh, la: expected goals. probs: home/draw/away probabilities from a classifier, or None
+    when they follow from lh, la and rho. models: the Poisson goal models when the model can
+    use path-dependent simulation (only "glm"), else None.
+    """
+    lh: np.ndarray
+    la: np.ndarray
+    rho: float
+    models: tuple | None
+    probs: np.ndarray | None = None
+
+
 def forecast_remaining(observed: pd.DataFrame, history: pd.DataFrame, ratings: "LiveRatings",
                        season: int, teams: list[str], future: pd.DataFrame,
-                       settings: ModelSettings):
-    """Fit the chosen goal model on everything known at the cutoff and predict the remaining
-    fixtures. Returns (lh, la, rho, models). models is None for the hierarchical model: it
-    has no Elo or form to update, so it cannot use path-dependent simulation."""
-    if settings.goal_model == "hierarchical":
+                       settings: ModelSettings) -> RemainingForecast:
+    """Fit the chosen model on everything known at the cutoff and predict the remaining
+    fixtures. Classifiers also fit the Poisson goal models, which supply the scorelines."""
+    if settings.model == "hierarchical":
         strengths = fit_team_strengths(observed, season, teams)
         rho = 0.0
         if settings.dixon_coles:
             train_h, train_a = strengths.predict(observed)
             rho = fit_dixon_coles_rho(train_h, train_a, observed.hg.to_numpy(),
                                       observed.ag.to_numpy())
-        return (*strengths.predict(future), rho, None)
-    if settings.goal_model != "glm":
-        raise ValueError(f"Unknown goal model: {settings.goal_model}")
+        return RemainingForecast(*strengths.predict(future), rho, None)
+    if settings.model != "glm" and settings.model not in CLASSIFIERS:
+        raise ValueError(f"Unknown model: {settings.model}")
     models, rho = fit_model(history, settings)
     if future.empty:
-        return np.array([]), np.array([]), rho, models
-    return (*predict_goals(models, fixture_features(future, ratings)), rho, models)
+        return RemainingForecast(np.array([]), np.array([]), rho, models)
+    X = fixture_features(future, ratings)
+    lh, la = predict_goals(models, X)
+    if settings.model == "glm":
+        return RemainingForecast(lh, la, rho, models)
+    probs = classifier_probabilities(fit_classifier(history, settings), X, settings.features)
+    return RemainingForecast(lh, la, rho, None, probs)
 
 
 def fixture_rest_days(future: pd.DataFrame, ratings: "LiveRatings"):
@@ -552,16 +612,19 @@ def evaluate_season(rows: pd.DataFrame, test_season: int,
     The baseline predicts every match with the training data's average home and away
     goals, i.e. it knows about home advantage but nothing about the teams.
     """
-    if settings.goal_model != "glm":
-        raise ValueError("The season backtest updates Elo and form live, so it only works for "
-                         "the glm goal model; use the rolling-origin backtest instead.")
+    if settings.model == "hierarchical":
+        raise ValueError("The season backtest updates Elo and form live, so it does not work "
+                         "for the hierarchical model; use the rolling-origin backtest instead.")
     train = rows.loc[rows.season < test_season]
     test = rows.loc[rows.season == test_season]
     if len(test) == 0:
         raise ValueError(f"No test games in season {test_season}.")
     models, rho = fit_model(train, settings)
     lh, la = predict_goals(models, test)
-    p = result_probabilities(lh, la, rho)
+    if settings.model in CLASSIFIERS:
+        p = classifier_probabilities(fit_classifier(train, settings), test, settings.features)
+    else:
+        p = result_probabilities(lh, la, rho)
     y = target_labels(test)
     actual_one_hot = np.eye(3)[y]
     baseline_h = np.full(len(test), train.hg.mean())
@@ -702,8 +765,8 @@ def forecast_from_origin(results: pd.DataFrame, season: int, matchweek: int,
     history, ratings = build_features(observed)
     # Before the first match, observed data ends last season: still regress Elo and reset form.
     ratings.start_season(season)
-    lh, la, rho, models = forecast_remaining(observed, history, ratings, season, teams,
-                                             future, settings)
+    lh, la, rho, models, outcome_probs = forecast_remaining(
+        observed, history, ratings, season, teams, future, settings)
     base_h = np.full(len(future), history.hg.mean())
     base_a = np.full(len(future), history.ag.mean())
 
@@ -715,6 +778,10 @@ def forecast_from_origin(results: pd.DataFrame, season: int, matchweek: int,
                                          n_sims=n_sims, seed=seed, played=played, rho=rho,
                                          match_probabilities=True)
         model_p = model_sim.attrs["match_probabilities"]
+    elif outcome_probs is not None:
+        model_sim = simulate_league_outcomes(teams, standings, future, outcome_probs, lh, la,
+                                             n_sims=n_sims, seed=seed, played=played, rho=rho)
+        model_p = outcome_probs
     else:
         model_sim = simulate_league(teams, standings, future, lh, la, n_sims=n_sims,
                                     seed=seed, played=played, rho=rho)
@@ -907,6 +974,57 @@ def deductions_as_of(season: int, cutoff=None) -> dict[str, int]:
         if cutoff is None or pd.Timestamp(announced) <= cutoff:
             totals[team] += points
     return {team: points for team, points in totals.items() if points}
+
+
+def model_candidates() -> dict:
+    """Every model the comparison runs: name -> (settings, path_simulation)."""
+    return {
+        "glm, fixed ratings": (ModelSettings(), False),
+        "glm, path simulation": (ModelSettings(), True),
+        "hierarchical": (ModelSettings(model="hierarchical"), False),
+        **{name: (ModelSettings(model=name), False) for name in CLASSIFIERS},
+    }
+
+
+def _comparison_row(name: str, matches: pd.DataFrame, titles: pd.DataFrame, prefix: str) -> dict:
+    cols = [f"{prefix}p_{outcome}" for outcome in OUTCOMES]
+    p, y = matches[cols].to_numpy(), matches["outcome"].to_numpy()
+    title = lambda column: titles[f"{'baseline_' if prefix else ''}{column}"]
+    return {
+        "model": name,
+        "match_log_loss": log_loss(y, p, labels=[0, 1, 2]),
+        "match_brier": float(np.mean(np.sum((p - np.eye(3)[y]) ** 2, axis=1))),
+        "calibration_error": expected_calibration_error(p, y),
+        "title_brier": float(title("title_brier").mean()),
+        "title_log_loss": float(title("title_log_loss").mean()),
+        "p_champion": float(title("champion_probability").mean()),
+        "favourite_won": float((title("champion_rank") == 1).mean()),
+    }
+
+
+def compare_models(results: pd.DataFrame, test_seasons: list[int],
+                   matchweeks=DEFAULT_ORIGIN_MATCHWEEKS, n_sims: int = 2000, seed: int = 0,
+                   candidates: dict | None = None) -> pd.DataFrame:
+    """Run every candidate through the same rolling-origin backtest: one row per model,
+    with match and title scores pooled over all seasons and origins."""
+    rows = []
+    for name, (settings, path) in (candidates or model_candidates()).items():
+        matches, titles = rolling_origin_backtest(results, test_seasons, matchweeks, n_sims,
+                                                  seed, settings, path)
+        if not rows:  # the naive baseline is the same in every run
+            rows.append(_comparison_row("baseline (average goals)", matches, titles, "baseline_"))
+        rows.append(_comparison_row(name, matches, titles, ""))
+    return pd.DataFrame(rows).set_index("model")
+
+
+def compare_models_report(results: pd.DataFrame, test_seasons: list[int],
+                          matchweeks=DEFAULT_ORIGIN_MATCHWEEKS, n_sims: int = 2000):
+    table = compare_models(results, test_seasons, matchweeks, n_sims)
+    print(f"\nMODEL COMPARISON — rolling-origin backtest, {len(test_seasons)} seasons x "
+          f"{len(matchweeks)} origins, {n_sims} simulations each (lower is better, except "
+          "p_champion and favourite_won)")
+    print(table.round(3).to_string())
+    return table
 
 
 def current_standings(current: pd.DataFrame, teams: list[str],
@@ -1219,6 +1337,37 @@ def simulate_league_path(teams: list[str], standings: pd.DataFrame, future: pd.D
     return output
 
 
+def simulate_league_outcomes(teams: list[str], standings: pd.DataFrame, future: pd.DataFrame,
+                             outcome_probs: np.ndarray, lambdas_h: np.ndarray,
+                             lambdas_a: np.ndarray, n_sims: int = 10000, seed: int = 42,
+                             played: pd.DataFrame | None = None, rho: float = 0.0):
+    """Simulate with a classifier: draw each match's result (home/draw/away) from
+    outcome_probs, then a scoreline with that result from the Poisson score grid, so goal
+    difference and goals scored stay realistic for the tiebreakers."""
+    if n_sims <= 0:
+        raise ValueError("n_sims must be positive")
+    rng = np.random.default_rng(seed)
+    size = MAX_SIMULATED_GOALS + 1
+    home_goals, away_goals = np.divmod(np.arange(size * size), size)
+    regions = [np.flatnonzero(home_goals > away_goals), np.flatnonzero(home_goals == away_goals),
+               np.flatnonzero(home_goals < away_goals)]
+    future_hg = np.empty((len(future), n_sims), dtype=np.int16)
+    future_ag = np.empty((len(future), n_sims), dtype=np.int16)
+    for k in range(len(future)):
+        grid = score_matrix(lambdas_h[k], lambdas_a[k], rho).ravel()
+        cumulative = np.cumsum(outcome_probs[k]) / np.sum(outcome_probs[k])
+        outcome = np.minimum(np.searchsorted(cumulative, rng.uniform(size=n_sims),
+                                             side="right"), 2)
+        cells = np.empty(n_sims, dtype=int)
+        for c, region in enumerate(regions):
+            chosen = outcome == c
+            within = np.cumsum(grid[region]) / grid[region].sum()
+            picks = np.searchsorted(within, rng.uniform(size=chosen.sum()), side="right")
+            cells[chosen] = region[np.minimum(picks, region.size - 1)]
+        future_hg[k], future_ag[k] = home_goals[cells], away_goals[cells]
+    return summarize_simulations(teams, standings, future, future_hg, future_ag, rng, played)
+
+
 def summarize_simulations(teams: list[str], standings: pd.DataFrame, future: pd.DataFrame,
                           future_hg: np.ndarray, future_ag: np.ndarray, rng,
                           played: pd.DataFrame | None = None) -> pd.DataFrame:
@@ -1291,7 +1440,8 @@ def check_shots_available(current_played: pd.DataFrame, settings: ModelSettings)
 def run(as_of: str, simulations: int, first_season: int, current_season: int,
         output_path: str | None, backtest_seasons: int = 5,
         origin_matchweeks=DEFAULT_ORIGIN_MATCHWEEKS, backtest_simulations: int = 2000,
-        settings: ModelSettings = ModelSettings(), path_simulation: bool = True):
+        settings: ModelSettings = ModelSettings(), path_simulation: bool = True,
+        compare: bool = False):
     cutoff = pd.Timestamp(as_of).normalize()
     results, fixtures = download_data(first_season, current_season)
     teams, current_played, future = prepare_schedule(results, fixtures, cutoff, current_season)
@@ -1306,18 +1456,22 @@ def run(as_of: str, simulations: int, first_season: int, current_season: int,
     # and reset form, as a season that has started would have.
     ratings.start_season(current_season)
     test_seasons = backtest_seasons_for(history, current_season, backtest_seasons)
-    if settings.goal_model == "glm":
+    if settings.model != "hierarchical":
         backtest_report(history, test_seasons, settings)
     else:
         print(f"\nSeason backtest skipped: it needs Elo and form, which the "
-              f"{settings.goal_model} model does not use. See the rolling-origin backtest.")
+              f"{settings.model} model does not use. See the rolling-origin backtest.")
     if origin_matchweeks:
         completed_seasons = results.loc[results.season < current_season]
         rolling_origin_report(completed_seasons, test_seasons, origin_matchweeks,
                               backtest_simulations, settings, path_simulation)
+    if compare:
+        compare_models_report(results.loc[results.season < current_season], test_seasons,
+                              origin_matchweeks or DEFAULT_ORIGIN_MATCHWEEKS,
+                              backtest_simulations)
     check_shots_available(current_played, settings)
-    lh, la, rho, models = forecast_remaining(observed, history, ratings, current_season, teams,
-                                             future, settings)
+    lh, la, rho, models, outcome_probs = forecast_remaining(
+        observed, history, ratings, current_season, teams, future, settings)
     if settings.dixon_coles:
         print(f"\nDixon-Coles low-score correction: rho = {rho:.3f} "
               "(negative means more 0-0 and 1-1 than independent goals predict)")
@@ -1329,6 +1483,9 @@ def run(as_of: str, simulations: int, first_season: int, current_season: int,
     if path_simulation and models is not None and len(future):
         summary = simulate_league_path(teams, standings, future, models, ratings,
                                        n_sims=simulations, played=current_played, rho=rho)
+    elif outcome_probs is not None:
+        summary = simulate_league_outcomes(teams, standings, future, outcome_probs, lh, la,
+                                           n_sims=simulations, played=current_played, rho=rho)
     else:
         summary = simulate_league(teams, standings, future, lh, la, n_sims=simulations,
                                   played=current_played, rho=rho)
@@ -1339,7 +1496,7 @@ def run(as_of: str, simulations: int, first_season: int, current_season: int,
     print(show[["team", "played", "current_points", "expected_final_points",
                 "title_probability", "average_finish"]].round(2).to_string(index=False))
     if len(future):
-        probs = result_probabilities(lh, la, rho)
+        probs = result_probabilities(lh, la, rho) if outcome_probs is None else outcome_probs
         print("\nNEXT FIVE UNPLAYED MATCHES (expected goals and outcome probabilities)")
         for i, row in enumerate(future.head(5).itertuples(index=False)):
             print(f"{str(row.date.date())} {row.home} vs {row.away}: "
@@ -1382,12 +1539,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--features", choices=sorted(FEATURE_SETS), default="base",
                         help="Pre-match features: base (Elo and goal form), rest (+ rest days), "
                              "shots (+ shots-on-target form), all (default: %(default)s)")
-    parser.add_argument("--goal-model", choices=["glm", "hierarchical"], default="glm",
-                        help="glm: Poisson regression on Elo and form (default); hierarchical: "
-                             "per-season attack/defence strengths with partial pooling")
+    parser.add_argument("--model", choices=["glm", "hierarchical", *CLASSIFIERS],
+                        default="hierarchical",
+                        help="hierarchical (default): per-season attack/defence strengths with "
+                             "partial pooling, best in the model comparison; glm: Poisson "
+                             "regression on Elo and form; logistic, xgboost, catboost: "
+                             "classifiers that predict home/draw/away from the glm features")
     parser.add_argument("--half-life-days", type=float, default=None,
                         help="Down-weight older training matches: one this many days older "
                              "counts half (default: all matches weigh the same)")
+    parser.add_argument("--compare-models", action="store_true",
+                        help="Also run every model through the rolling-origin backtest and "
+                             "print one comparison table (takes a few minutes)")
     parser.add_argument("--fixed-ratings", dest="path_simulation", action="store_false",
                         help="Keep today's Elo and form for the whole rest of the season "
                              "instead of updating them after every simulated match")
@@ -1398,13 +1561,13 @@ def main():
     args = build_parser().parse_args()
     run(args.as_of, args.simulations, args.first_season, args.current_season, args.output,
         args.backtest_seasons, args.origin_matchweeks, args.backtest_simulations,
-        settings_from_args(args), args.path_simulation)
+        settings_from_args(args), args.path_simulation, args.compare_models)
 
 
 def settings_from_args(args) -> ModelSettings:
     return ModelSettings(features=FEATURE_SETS[args.features],
                          half_life_days=args.half_life_days, dixon_coles=args.dixon_coles,
-                         goal_model=args.goal_model)
+                         model=args.model)
 
 
 if __name__ == "__main__":

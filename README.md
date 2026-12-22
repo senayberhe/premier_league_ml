@@ -42,16 +42,35 @@ uv run python premier_league_predictor.py --as-of YYYY-MM-DD --simulations 10000
 - `--first-season 2017` uses 2017/18 through 2025/26 as historical seasons.
 - `--current-season 2026` targets the 2026/27 Premier League.
 - `--simulations 10000` generates 10,000 possible completions of the remaining schedule.
-- Before forecasting, it runs a **rolling backtest** on the last 5 completed seasons (change with `--backtest-seasons`). Each season is predicted by a model trained only on the seasons before it, and scored against a naive baseline that knows nothing about the teams. It then refits the models on all results known by the cutoff.
-- It also runs a **rolling-origin backtest** on those same seasons. Each past season is forecast from several points in it: matchweeks 0, 10, 20 and 30 by default (change with `--origin-matchweeks 5 15 25`, or give the flag with no numbers to skip it). Each forecast uses only the results known at that point, exactly like a live forecast. It scores the remaining-match predictions (Brier, log loss, calibration table) and the **title** forecast against the real champion. Each forecast runs `--backtest-simulations` seasons (default 2000).
-- The simulation is **path-dependent**: inside each simulated season, Elo and form update after every simulated match, in date order, so a simulated winning run makes the next predictions for that club stronger. `--fixed-ratings` instead keeps today's ratings for the rest of the season (the old behaviour). Path-dependent simulation is the default because it scored better in the backtest: average title Brier 0.441–0.451 vs 0.457–0.462 over 3 seeds, better at matchweeks 10, 20 and 30 but worse pre-season, where it is less confident in the favourite. It takes about 40% longer.
-- `--goal-model hierarchical` replaces the Elo-and-form regression with per-season **attack and defence strengths** for every club, fitted with partial pooling (see Key terms). Its prior was tuned on the validation seasons 2016/17–2020/21 (remaining-match log loss 0.960 vs 0.972 for the default). On the 2021/22–2025/26 backtest it gave better title forecasts at every origin (average title Brier 0.30 vs 0.44) and slightly better match forecasts. Three of those five champions were Manchester City, which suits a model that carries strength from season to season, so treat the title gap with care. Its strengths stay fixed within a season, so it always uses fixed-ratings simulation, and the season backtest (which needs Elo and form) is skipped.
-- `--features` picks the pre-match features: `base` (Elo and goal form, the default), `rest` (+ days since each club's last league match), `shots` (+ last-five shots-on-target form, a stand-in for xG, which the free sources don't provide), or `all`. `--half-life-days` down-weights older training matches. These were tuned on the validation seasons 2016/17–2020/21 only, so that the 2021/22–2025/26 backtest stays a fair test: shots helped (log loss 0.963 vs 0.966), rest days and every half-life tried (365–1460 days) did not. On the backtest seasons `shots` gave slightly better match forecasts after the season starts but no better title forecasts, so it is opt-in. It warns if this season's results are missing shot data.
-- `--dixon-coles` adds the Dixon–Coles low-score correction (see Key terms). It is off by default because it did not improve the backtest: on 2021/22–2025/26 the fitted ρ was only −0.03, match scores were unchanged, and title Brier was slightly worse (0.467 vs 0.460, averaged over 3 seeds). Run the forecast with and without it to compare.
+- It forecasts with the **hierarchical model** by default: per-season attack and defence strengths for every club, with partial pooling (see Key terms). `--model` picks another model; see [Which model?](#which-model) below.
+- Before forecasting, it runs a **rolling-origin backtest** on the last 5 completed seasons (change with `--backtest-seasons`). Each past season is forecast from several points in it: matchweeks 0, 10, 20 and 30 by default (change with `--origin-matchweeks 5 15 25`, or give the flag with no numbers to skip it). Each forecast uses only the results known at that point, exactly like a live forecast. It scores the remaining-match predictions (Brier, log loss, calibration table) and the **title** forecast against the real champion, next to a naive baseline that knows the table but nothing about the teams. Each forecast runs `--backtest-simulations` seasons (default 2000).
+- With an Elo-and-form model (`--model glm` or a classifier) it also runs the **season backtest**: each season predicted by a model trained only on earlier seasons, with Elo and form updating as the season goes. The hierarchical model has no Elo or form, so this step is skipped for it.
+- `--compare-models` also runs every model through the same rolling-origin backtest and prints one table (a few minutes).
 - It reports probabilities, average final points, finish position, and five next-fixture 1X2 forecasts; it exports a CSV.
 - A valid, complete 380-fixture schedule with precisely 20 clubs is required. If sources are unavailable or inconsistent, the script stops with an error instead of inventing matches.
-- It lists clubs that have no earlier seasons in the data; they start at an average Elo rating. Normally these are only promoted clubs. If more than 3 are listed, it warns: a club is probably spelled differently in the two sources, so add the missing spelling to `TEAM_ALIASES` in `premier_league_predictor.py`.
+- It lists clubs that have no earlier seasons in the data; normally these are only promoted clubs. If more than 3 are listed, it warns: a club is probably spelled differently in the two sources, so add the missing spelling to `TEAM_ALIASES` in `premier_league_predictor.py`.
 
+### Which model?
+
+Every model was run through the same rolling-origin backtest on 2021/22–2025/26 (5 seasons × 4 origins, averaged over 3 random seeds). Settings were tuned only on the earlier validation seasons 2016/17–2020/21, so this is a fair out-of-sample test. Lower is better, except P(champion), the average probability given to the real champion.
+
+| Model (`--model`) | Match log loss | Match Brier | Calibration error | Title Brier | P(champion) |
+| --- | --- | --- | --- | --- | --- |
+| `hierarchical` (default) | **0.988** | **0.589** | 0.020 | **0.297** | **65%** |
+| `glm`, path simulation | 0.992 | 0.592 | 0.012 | 0.446 | 51% |
+| `logistic` | 0.992 | 0.592 | 0.014 | 0.463 | 55% |
+| `glm --fixed-ratings` | 0.992 | 0.592 | 0.009 | 0.460 | 54% |
+| `catboost` | 0.998 | 0.596 | 0.019 | 0.477 | 53% |
+| `xgboost` | 1.000 | 0.596 | 0.019 | 0.462 | 55% |
+| naive baseline | 1.067 | 0.645 | 0.010 | 0.643 | 35% |
+
+- **Hierarchical** is best on match and title scores, so it is the default. It also won on the validation seasons (log loss 0.960 vs 0.972). Its calibration error is a little higher: its probabilities are sharper, and slightly too sharp in places. Three of the five test champions were Manchester City, which suits a model that carries strength from season to season, so treat the size of the title gap with care. Title Brier varied by under 0.01 between seeds, so the gap is not simulation noise.
+- **Classifiers** (`logistic`, `xgboost`, `catboost`) predict home/draw/away directly from the GLM's features. Each simulated match draws its result from the classifier and a scoreline with that result from the Poisson model, so the tiebreakers still see realistic goals. None beat the Poisson GLM. The simplest settings tuned best (2-level trees for XGBoost, 3 for CatBoost): with a few thousand matches and noisy features, flexible models mostly fit noise.
+- Options for the `glm` model, each tested the same way:
+  - **Path-dependent simulation** (on by default for `glm`): inside each simulated season, Elo and form update after every simulated match in date order. It beat `--fixed-ratings` on title Brier at matchweeks 10–30 (0.441–0.451 vs 0.457–0.462 overall) but was worse pre-season. It takes about 40% longer.
+  - `--features` adds `rest` (days since each club's last league match), `shots` (last-five shots-on-target form, a stand-in for xG, which the free sources don't provide) or `all`. On the validation seasons `shots` helped slightly (log loss 0.963 vs 0.966); rest days did not. On the test seasons `shots` gave slightly better match forecasts but no better title forecasts, so it is opt-in. It warns if this season's results are missing shot data.
+  - `--half-life-days` down-weights older training matches. Every half-life tried (365–1460 days) made validation scores worse.
+  - `--dixon-coles` adds the Dixon–Coles low-score correction (see Key terms). The fitted ρ was only −0.03, match scores were unchanged and title Brier slightly worse (0.467 vs 0.460), so it is off. It works with the hierarchical model too.
 ## Guided notebook
 
 Open `Premier_League_ML_Lesson.ipynb` in VS Code and pick the project's `.venv` as the kernel, or run `uv run jupyter lab`. It follows: league rules → goal probabilities → leakage-safe features → holdout evaluation → 10,000 simulated seasons → chart → exercises. It runs fully offline.
@@ -84,9 +103,9 @@ These checks catch typos that don't add up. A wrong number that still adds up ca
 uv run pytest -q
 ```
 
-All tests run offline in a few seconds.
+All tests run offline, in about 20 seconds.
 
-- `test_predictor.py` checks the match probabilities, points table, schedule handling, the absence of look-ahead in features, goal-model training, the season simulation, and both backtests (including that a rolling-origin forecast trains only on results up to its cutoff), using synthetic data.
+- `test_predictor.py` checks the match probabilities, points table, schedule handling, the absence of look-ahead in features, goal-model training, the season simulation (fixed, path-dependent and classifier-driven), tiebreakers and point deductions, every model (Dixon–Coles, hierarchical, logistic, XGBoost, CatBoost), the extra features, and both backtests (including that every model trains only on results up to its cutoff), using synthetic data.
 - `test_man_utd_analysis.py` runs on the real United CSV. It checks loading and the 42-to-38 game scaling, the era split, and that the era figures quoted in `man_utd_findings.md` still match the data. It also checks that broken copies of the CSV are rejected, and that the chart is written.
 
 The real-data forecast is tested end to end with the download replaced by synthetic data. The download itself, and the live data sources, are not tested.
@@ -122,7 +141,7 @@ The real-data forecast is tested end to end with the download replaced by synthe
 5. It does not include injuries, lineups, European or cup games, manager changes, weather, or market odds. No free source here has injuries known at kickoff, and only 3% of this season's matches have xG, so neither is used. Rest days count league matches only, which may be why they didn't help. In path-dependent simulation, shot form stays at its value on the forecast date, because simulated matches have no shots.
 6. Ties follow Premier League Rule C.17: points, goal difference, goals scored, then head-to-head points and head-to-head away goals among the clubs still level; a play-off is replaced by a random pick. If head-to-head separates only some of three or more tied clubs, the rule is not re-applied to the rest. On real data, head-to-head changed the simulated champion in under 0.01% of backtest seasons.
    Point deductions are listed by hand, with their announcement dates, in `POINT_DEDUCTIONS` (so far only 2023/24: Everton −8, Nottingham Forest −4). Add new ones there, using the club spelling from the data; a misspelled club stops the run with an error.
-7. The rolling-origin backtest scores **title** forecasts, but with the default 5 seasons that is only 5 champions, so the title scores are noisy. Treat them as a sanity check, not proof. Point deductions are not applied when the real champion is decided.
+7. The rolling-origin backtest scores **title** forecasts, but with the default 5 seasons that is only 5 champions, so the title scores are noisy. Treat them as a sanity check, not proof; the model comparison leans on the match scores (thousands of matches) as much as on the title scores.
 8. Simulation sampling uncertainty is not the same as model uncertainty. 10,000 runs reduce Monte Carlo noise but do not eliminate parameter bias or data uncertainty.
 9. `--as-of` is **end-of-day** and historical results may be corrected later by the provider. For strict historical reproducibility, use date-stamped or pinned provider snapshots.
 
