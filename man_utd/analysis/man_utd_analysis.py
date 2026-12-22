@@ -4,9 +4,9 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import pandas as pd
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent  # the man_utd folder
 DATA = ROOT / "data" / "man_utd_premier_league_seasons.csv"
-OUTPUT = ROOT / "man_utd_trends.png"
+OUTPUT = ROOT / "images" / "man_utd_trends.png"
 
 # Ferguson's last season was 2012-13 (starting year 2012).
 FERGUSON_LAST_SEASON = 2012

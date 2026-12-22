@@ -20,7 +20,7 @@ import urllib.request
 import numpy as np
 import pandas as pd
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent  # the man_utd folder
 CACHE_DIR = ROOT / "data" / "cache"
 HISTORY_URL = "https://www.football-data.co.uk/mmz4281/{code}/E0.csv"
 CURRENT_URL = ("https://raw.githubusercontent.com/oladeeayo/open-matchday/master/data/"
