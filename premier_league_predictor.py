@@ -871,6 +871,9 @@ def run(as_of: str, simulations: int, first_season: int, current_season: int,
     observed = results.loc[(results.season < current_season) |
                            ((results.season == current_season) & (results.date <= cutoff))]
     history, ratings = build_features(observed)
+    # Before the season's first match, observed data ends last season: still regress Elo
+    # and reset form, as a season that has started would have.
+    ratings.start_season(current_season)
     test_seasons = backtest_seasons_for(history, current_season, backtest_seasons)
     backtest_report(history, test_seasons, dixon_coles)
     if origin_matchweeks:

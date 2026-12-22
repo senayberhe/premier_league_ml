@@ -491,3 +491,27 @@ def test_origin_forecast_with_dixon_coles_runs():
     probs = matches[["p_home", "p_draw", "p_away"]].to_numpy()
     assert np.allclose(probs.sum(axis=1), 1)
     assert np.isclose(title.title_probability.sum(), 1.0)
+
+
+def test_preseason_as_of_forecast_resets_form(monkeypatch):
+    """Bug guard: run() with --as-of before the season's first match must move the ratings
+    into the new season (fresh form, regressed Elo), like the backtest does."""
+    import premier_league_predictor as plp
+    from synthetic_demo import make_data
+    history, played, fixtures = make_data()
+    monkeypatch.setattr(plp, "download_data",
+                        lambda first, current: (pd.concat([history, played], ignore_index=True),
+                                                fixtures))
+    seen = []
+    real_predict = plp.predict_goals
+
+    def recording_predict(models, X):
+        seen.append(X.copy())
+        return real_predict(models, X)
+
+    monkeypatch.setattr(plp, "predict_goals", recording_predict)
+    before_season = str((fixtures.date.min() - pd.Timedelta(days=1)).date())
+    plp.run(before_season, 100, 2022, 2026, None, backtest_seasons=1, origin_matchweeks=())
+    X = seen[-1]
+    assert len(X) == 380
+    assert np.allclose(X.home_form_ppg, 1.35)
