@@ -28,6 +28,18 @@ For the other commands in this README, either put `uv run` in front of them as s
 
 The offline demo verifies the entire pipeline without any internet, using 20 fictional teams and a complete 380-match fixture list. Its champion probabilities **are not** real Premier League title predictions.
 
+### Sharing the project
+
+Someone you share this with needs only [uv](https://docs.astral.sh/uv/getting-started/installation/) and an internet connection for the first run. `uv sync` installs the right Python (3.12) and the exact package versions, and every data file is downloaded and checked on first use: the match results, and for the Man Utd notebook the xG, player minutes, transfers and injuries. On a fresh copy with no data, all tests pass (the two that check figures quoted in `man_utd/man_utd_findings.md` are skipped until the Man Utd data is built), and the scripts and both notebooks run without errors.
+
+Share it through GitHub (add them as a collaborator on the private repository) or as a zip made from git, which contains only tracked files:
+
+```bash
+git archive --format=zip -o premier_league_ml.zip main
+```
+
+Do not zip the project folder itself. It also holds `.venv/` (hundreds of MB, and specific to your computer) and the downloaded provider data in `man_utd/data/cache/` and `man_utd/data/enrichment/`, which is kept out of git because it belongs to the providers.
+
 To add a package, use `uv add <name>` (or `uv add --dev <name>` for development tools such as pytest) rather than editing `pyproject.toml` by hand.
 
 ## Real 2026/27 title forecast (requires internet)
