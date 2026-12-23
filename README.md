@@ -12,6 +12,8 @@ A complete educational project that estimates Premier League championship probab
 | `synthetic_demo.py` | Runs the whole pipeline offline on 20 fictional clubs. |
 | `Premier_League_ML_Lesson.ipynb` | Step-by-step lesson notebook built on the synthetic data. |
 | `test_predictor.py` | Automated tests for the forecast (see [Testing](#testing)). |
+| `Dockerfile` | One image that runs the tests, the forecast, the Man Utd scripts or Jupyter (see [Docker](#docker)). |
+| `.github/workflows/` | CI: tests and the Docker image on every push, the image published from `main`, and a nightly live-data check (see [CI/CD](#cicd)). |
 | `man_utd/` | The Manchester United analysis, with its own [README](man_utd/README.md): deep-dive notebook, findings, code, tests, charts and data. |
 
 ## Quick start (Mac, Windows, Linux)
@@ -104,7 +106,45 @@ All tests run offline, in about 20 seconds.
 - `test_predictor.py` checks the match probabilities, points table, schedule handling, the absence of look-ahead in features, goal-model training, the season simulation (fixed, path-dependent and classifier-driven), tiebreakers and point deductions, every model (Dixon–Coles, hierarchical, logistic, XGBoost, CatBoost), the extra features, and both backtests (including that every model trains only on results up to its cutoff), using synthetic data.
 - `man_utd/tests/` holds the Manchester United tests; see [`man_utd/README.md`](man_utd/README.md#testing).
 
-The real-data forecast is tested end to end with the download replaced by synthetic data. The download itself, and the live data sources, are not tested.
+The real-data forecast is tested end to end with the download replaced by synthetic data. The real downloads and data sources are checked once a day by the nightly CI job, not by these tests.
+
+## Docker
+
+The image holds the exact locked packages and the code, but no downloaded data: that goes into named volumes, so it survives between runs and is never inside an image you share. Start Docker Desktop, then from the project folder:
+
+```bash
+docker build -t premier-league-ml .
+
+# The tests (the default command)
+docker run --rm premier-league-ml
+
+# The real title forecast; the CSV appears in ./output on your computer
+mkdir -p output   # create it yourself, so it belongs to you and not to Docker
+docker run --rm -v "$PWD/output:/app/output" premier-league-ml \
+  python premier_league_predictor.py --output output/champion_probabilities.csv
+
+# Build the Man Utd data (xG, minutes, transfers, injuries) into volumes
+docker run --rm -v plml-cache:/app/man_utd/data/cache -v plml-enrichment:/app/man_utd/data/enrichment \
+  premier-league-ml sh -c "cd man_utd && python analysis/performance_enrichment.py"
+
+# Jupyter for the notebooks: open the http://127.0.0.1:8888/lab?token=... link it prints
+docker run --rm -p 127.0.0.1:8888:8888 \
+  -v plml-cache:/app/man_utd/data/cache -v plml-enrichment:/app/man_utd/data/enrichment \
+  premier-league-ml jupyter lab --ip=0.0.0.0 --no-browser
+```
+
+Jupyter asks for the token in that link, and `127.0.0.1` keeps it reachable from your own computer only. Changes you make to notebooks inside the container are lost when it stops; to keep them, add `-v "$PWD:/app"` so the container works on your project folder directly. The image is about 1.9 GB, mostly CatBoost, XGBoost, SciPy and Jupyter, and the first build takes several minutes.
+
+To use the image CI publishes instead of building your own, log in once with a GitHub token that has the `read:packages` scope (`docker login ghcr.io -u <your GitHub username>`), then `docker pull ghcr.io/senayberhe/premier_league_ml:latest` and use that name in place of `premier-league-ml`. It is private, like the repository.
+
+## CI/CD
+
+GitHub Actions runs two workflows (in `.github/workflows/`):
+
+- **CI, on every push to any branch:** the tests with `uv`, then the Docker image is built and the tests run inside it with networking switched off, which proves they need no internet. It also checks that no downloaded provider data is in the image. On `main`, once all of that passes, the image is published to `ghcr.io/senayberhe/premier_league_ml` with the tags `latest` and the commit (`sha-…`), for both Intel and Apple Silicon.
+- **Nightly live-data check, 05:17 UTC:** downloads all data from scratch, builds the four Man Utd files, runs the deep-dive notebook and the real forecast, then runs every test with `REQUIRE_LIVE_DATA=1`, so the checks of the figures quoted in `man_utd/man_utd_findings.md` fail instead of skipping when data is missing. A broken source or an out-of-date number shows up here within a day. It can also be started by hand from the repository's **Actions** tab.
+
+Each action is pinned to an exact commit, so a moved tag can't change what runs. On a private repository these jobs use GitHub Actions minutes from your plan; expect a few minutes per push (more when the image is published from `main`) and a few minutes per night.
 
 ## Key terms
 
