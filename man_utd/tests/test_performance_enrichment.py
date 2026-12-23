@@ -1,4 +1,6 @@
 """Offline checks for the optional xG, injury, transfer and player-minutes summaries."""
+import os
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -291,16 +293,24 @@ def test_injuries_wait_for_player_minutes(monkeypatch, tmp_path):
     assert status["injuries.csv"] == "not built: needs player_appearances.csv first"
 
 
+def skip_without_live_data(reason):
+    """Skip a real-data check, unless REQUIRE_LIVE_DATA is set (as in the nightly CI job),
+    where missing data means a source broke and must fail loudly."""
+    if os.environ.get("REQUIRE_LIVE_DATA"):
+        pytest.fail(reason)
+    pytest.skip(reason)
+
+
 def test_injury_figures_in_findings_match_the_real_data():
     """The injury numbers quoted in man_utd_findings.md, rebuilt from the real files."""
     path = pe.ENRICHMENT_DIR / "injuries.csv"
     if not path.exists():
-        pytest.skip("injuries.csv not built yet; run performance_enrichment.py first")
+        skip_without_live_data("injuries.csv not built yet; run performance_enrichment.py first")
     import match_analysis as ma
     try:
         matches = ma.load_matches(first=2017, current=None)
     except RuntimeError:
-        pytest.skip("match data not cached and could not be downloaded")
+        skip_without_live_data("match data not cached and could not be downloaded")
     tables = ma.season_table(ma.team_matches(matches))
     days = pe.summarize_availability(pd.read_csv(path)).merge(
         tables[["season", "team", "position"]], on=["season", "team"])
@@ -318,12 +328,12 @@ def test_xg_figures_in_findings_match_the_real_data():
     """The xG numbers quoted in man_utd_findings.md, rebuilt from the real files."""
     path = pe.ENRICHMENT_DIR / "xg_team_matches.csv"
     if not path.exists():
-        pytest.skip("xg_team_matches.csv not built yet; run performance_enrichment.py first")
+        skip_without_live_data("xg_team_matches.csv not built yet; run performance_enrichment.py first")
     import match_analysis as ma
     try:
         matches = ma.load_matches(first=2017, current=None)
     except RuntimeError:
-        pytest.skip("match data not cached and could not be downloaded")
+        skip_without_live_data("match data not cached and could not be downloaded")
     tables = ma.season_table(ma.team_matches(matches))
     xg = pe.summarize_xg(pd.read_csv(path)).merge(
         tables[["season", "team", "position", "ppg", "ga", "played"]], on=["season", "team"])
@@ -344,3 +354,12 @@ def test_xg_figures_in_findings_match_the_real_data():
     assert beat_line.sum() == 7
     conceded_vs_xg = (united.ga - united.xg_against_pg * united.played).sum()
     assert round(conceded_vs_xg) == -45
+
+
+def test_missing_live_data_fails_when_required(monkeypatch):
+    monkeypatch.setenv("REQUIRE_LIVE_DATA", "1")
+    with pytest.raises(pytest.fail.Exception, match="source broke"):
+        skip_without_live_data("source broke")
+    monkeypatch.delenv("REQUIRE_LIVE_DATA")
+    with pytest.raises(pytest.skip.Exception):
+        skip_without_live_data("no data yet")
