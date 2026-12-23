@@ -56,6 +56,24 @@ uv run python league_forecast/premier_league_predictor.py --simulations 10000
 uv run python man_utd/analysis/man_utd_analysis.py
 ```
 
+#### Where United will finish in 2026-27 (forecast as of 22 December 2026)
+
+United were 20th with 11 points from 16 matches. [`man_utd/man_utd_season_forecast.ipynb`](man_utd/man_utd_season_forecast.ipynb) plays the remaining 22 matches 10,000 times with the league forecast's best model (the hierarchical attack/defence model):
+
+| Outcome | Forecast |
+| --- | ---: |
+| Expected final points | 40 (90% of simulated seasons: 30 to 50) |
+| Most likely finish | 16th |
+| Relegated | 21% (21-37% across five models) |
+| Top-half finish | 3% |
+| Points that make United 90% safe | 38, or 8 wins from the last 22 |
+
+- **History is gloomier than the model:** 27 of the 37 clubs with 11 points or fewer after 16 matches since 2000-01 were relegated. The model still credits United with the strength that took them to third last season.
+- **It depends on which United is real:** at last season's chance quality (xG), relegation falls to about 1%; at this season's scoring and conceding rates, it rises to 73%.
+- **How far to trust it:** on 880 club forecasts from 11 past seasons, the model beat a forecast that knows only the table, and its relegation chances came true about as often as they said. Its points ranges are too narrow, though, so the real range of outcomes is wider than the table shows.
+
+The full write-up, with the cautions, is in [`man_utd/man_utd_findings.md`](man_utd/man_utd_findings.md#where-united-will-finish-in-2026-27-the-forecast). The model sees only results, not injuries, manager changes or January signings; this is educational analysis, not betting advice.
+
 ### Adding another club
 
 To study another club, give it its own folder next to `man_utd/` (for example `arsenal/`) with the same layout: `analysis/`, `tests/`, `images/`, `data/`, a README and a notebook. Two things can be reused rather than rebuilt:
