@@ -20,3 +20,6 @@ man_utd/data/cache/
 
 # Optional xG, minutes and transfer inputs built from provider data (belong to their providers)
 man_utd/data/enrichment/
+
+# Forecast files written from Docker (docker run -v ./output:/app/output ...)
+output/

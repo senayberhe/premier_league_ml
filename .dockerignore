@@ -1,0 +1,15 @@
+# Keep the image small and free of anything that must not be shared.
+.git
+.github
+.venv
+**/__pycache__
+.pytest_cache
+.ipynb_checkpoints
+*.zip
+.env
+.env.*
+# Downloaded provider data belongs to its providers: never put it in the image.
+man_utd/data/cache
+man_utd/data/enrichment
+champion_probabilities.csv
+output
