@@ -1,10 +1,12 @@
 # Manchester United in the Premier League
 
-A season-by-season look at Manchester United's Premier League record from 1992-93 to 2025-26, comparing Sir Alex Ferguson's era (through 2012-13) with the seasons since. It is separate from the title forecast in the [project README](../README.md) and doesn't use any of its code.
+A season-by-season look at Manchester United's Premier League record from 1992-93 to 2025-26, comparing Sir Alex Ferguson's era (through 2012-13) with the seasons since. The season forecast notebook builds on the league title forecast in [`league_forecast/`](../league_forecast/README.md); everything else here stands alone.
 
 Read the write-up in [`man_utd_findings.md`](man_utd_findings.md). It also discusses the in-progress 2026-27 season separately.
 
 For the deeper question of **why** United are falling and **how they could get back**, open the notebook [`man_utd_deep_dive.ipynb`](man_utd_deep_dive.ipynb). It uses every Premier League match since 2000-01 (about 10,000 games, with shots, shots on target, half-time scores and bookmaker odds) and has 17 charts. GitHub and VS Code show the saved charts without running anything.
+
+To predict **where United will finish this season**, open [`man_utd_season_forecast.ipynb`](man_utd_season_forecast.ipynb). It simulates the rest of 2026-27 10,000 times with the league forecast's best model, works out the points and wins United need to stay up, compares five models and three what-ifs, and tests the model on 880 club forecasts from 11 past seasons. As of 22 December 2026 it gives United about 40 points, a most likely finish of 16th and a 21% chance of relegation.
 
 ## What's in this folder
 
@@ -13,10 +15,12 @@ man_utd/
 ├── README.md                  this guide
 ├── man_utd_findings.md        write-up of the season-table analysis
 ├── man_utd_deep_dive.ipynb    the match-level deep dive: why United fell, how they get back
+├── man_utd_season_forecast.ipynb  where United will finish in 2026-27, and how sure we can be
 ├── analysis/                  the Python code
 │   ├── man_utd_analysis.py        season table: checks, era comparison, trend chart
 │   ├── match_analysis.py          match data: download, checks, per-club statistics
-│   └── performance_enrichment.py  xG, player minutes, transfers and injuries
+│   ├── performance_enrichment.py  xG, player minutes, transfers and injuries
+│   └── season_forecast.py         one club's chances from the league forecast's simulations
 ├── tests/                     automated tests for each module (see Testing)
 ├── images/                    every chart as a PNG, redrawn by the script and the notebook
 └── data/
@@ -25,7 +29,7 @@ man_utd/
     └── enrichment/            built xG, minutes, transfer and injury files (not in git)
 ```
 
-The notebook's charts are numbered in `images/` in the order they appear (`01_form_by_manager.png` to `17_injury_days_missed.png`), so you can use them without opening the notebook.
+The notebook's charts are numbered in `images/` in the order they appear (`01_form_by_manager.png` to `17_injury_days_missed.png`), so you can use them without opening the notebook. The season forecast's charts are `forecast_01_history_of_low_starts.png` to `forecast_09_united_past_forecasts.png`.
 
 ## Run it
 
@@ -44,6 +48,8 @@ uv run jupyter nbconvert --to notebook --execute --inplace man_utd/man_utd_deep_
 ```
 
 The first run downloads about 27 seasons of match files (a few MB) and takes a minute; later runs only re-download the current season, and fall back to the saved copy when offline.
+
+The season forecast notebook runs the same way (`man_utd/man_utd_season_forecast.ipynb`) and takes about three minutes, most of it the 11-season backtest. It forecasts from the `AS_OF` date set in its first code cell (22 December 2026); change that date to update it. Its download is saved in `data/cache/forecast/` under that date, so re-running it doesn't download again.
 
 ## Headline numbers
 
@@ -126,6 +132,7 @@ The tests run offline in about two seconds.
 
 - `tests/test_man_utd_analysis.py` runs on the real CSV. It checks loading and the 42-to-38 game scaling, the era split, and that the era figures quoted in `man_utd_findings.md` still match the data. It also checks that broken copies of the CSV are rejected, and that the chart is written.
 - `tests/test_match_analysis.py` runs on small hand-made matches and a fake download. It checks name fixes, caching and the cache manifest, rows with extra fields, rejection of incomplete or impossible seasons, the download user agent, the per-club statistics, manager dates, opponent finishes, the league-relative rates, and the bootstrap and later-season holdout checks.
+- `tests/test_season_forecast.py` checks the season forecast helpers on hand-made simulations and fixtures: points after a number of games, chances grouped by points or wins, the survival line, fixtures seen from one club's side, and the what-if rescaling of expected goals.
 - `tests/test_performance_enrichment.py` checks the xG, transfer, injury and player-minutes builders and summaries: bad rows are rejected, missing values never turn into zeros, provider club and player names are matched, namesakes are left out unless one clearly stands out, injuries go to the right club, and squad continuity only compares consecutive seasons.
 
 ## Sources

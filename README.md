@@ -3,7 +3,7 @@
 An educational project in two parts, each in its own folder with its own README:
 
 - **[`league_forecast/`](league_forecast/README.md):** Premier League title probabilities for all 20 clubs, from time-safe Elo and form features, goal models and Monte Carlo simulations of the rest of the season.
-- **[`man_utd/`](man_utd/README.md):** why Manchester United have fallen since Ferguson and what would get them back, from season tables, match statistics, xG, injuries and transfers.
+- **[`man_utd/`](man_utd/README.md):** why Manchester United have fallen since Ferguson and what would get them back, from season tables, match statistics, xG, injuries and transfers; and where they will finish this season, using the league forecast.
 
 ## What's in this repository
 
@@ -30,7 +30,7 @@ The last line runs the forecast's offline demo on 20 fictional clubs; its probab
 
 ### Sharing the project
 
-Someone you share this with needs only [uv](https://docs.astral.sh/uv/getting-started/installation/) and an internet connection for the first run. `uv sync` installs the right Python (3.12) and the exact package versions, and every data file is downloaded and checked on first use: the match results, and for the Man Utd notebook the xG, player minutes, transfers and injuries. On a fresh copy with no data, all tests pass (the two that check figures quoted in `man_utd/man_utd_findings.md` are skipped until the Man Utd data is built), and the scripts and both notebooks run without errors.
+Someone you share this with needs only [uv](https://docs.astral.sh/uv/getting-started/installation/) and an internet connection for the first run. `uv sync` installs the right Python (3.12) and the exact package versions, and every data file is downloaded and checked on first use: the match results, and for the Man Utd notebook the xG, player minutes, transfers and injuries. On a fresh copy with no data, all tests pass (the two that check figures quoted in `man_utd/man_utd_findings.md` are skipped until the Man Utd data is built), and the scripts and all three notebooks run without errors.
 
 Share it through GitHub (add them as a collaborator on the private repository) or as a zip made from git, which contains only tracked files:
 
@@ -50,7 +50,7 @@ To add a package, use `uv add <name>` (or `uv add --dev <name>` for development 
 uv run python league_forecast/premier_league_predictor.py --simulations 10000
 ```
 
-**Manchester United:** a season-by-season look comparing Ferguson's era (through 2012-13) with the seasons since, and a deep-dive notebook on the causes. See [`man_utd/README.md`](man_utd/README.md). Quick start:
+**Manchester United:** a season-by-season look comparing Ferguson's era (through 2012-13) with the seasons since, a deep-dive notebook on the causes, and a notebook forecasting where United finish in 2026-27. See [`man_utd/README.md`](man_utd/README.md). Quick start:
 
 ```bash
 uv run python man_utd/analysis/man_utd_analysis.py
@@ -110,7 +110,7 @@ To use the image CI publishes instead of building your own, log in once with a G
 GitHub Actions runs two workflows (in `.github/workflows/`):
 
 - **CI, on every push to any branch:** the tests with `uv`, then the Docker image is built and the tests run inside it with networking switched off, which proves they need no internet. It also checks that no downloaded provider data is in the image. On `main`, once all of that passes, the image is published to `ghcr.io/senayberhe/premier_league_ml` with the tags `latest` and the commit (`sha-…`), for both Intel and Apple Silicon.
-- **Nightly live-data check, 05:17 UTC:** downloads all data from scratch, builds the four Man Utd files, runs the deep-dive notebook and the real forecast, then runs every test with `REQUIRE_LIVE_DATA=1`, so the checks of the figures quoted in `man_utd/man_utd_findings.md` fail instead of skipping when data is missing. A broken source or an out-of-date number shows up here within a day. It can also be started by hand from the repository's **Actions** tab.
+- **Nightly live-data check, 05:17 UTC:** downloads all data from scratch, builds the four Man Utd files, runs both Man Utd notebooks and the real forecast, then runs every test with `REQUIRE_LIVE_DATA=1`, so the checks of the figures quoted in `man_utd/man_utd_findings.md` fail instead of skipping when data is missing. A broken source or an out-of-date number shows up here within a day. It can also be started by hand from the repository's **Actions** tab.
 
 Each action is pinned to an exact commit, so a moved tag can't change what runs. On a private repository these jobs use GitHub Actions minutes from your plan; expect a few minutes per push (more when the image is published from `main`) and a few minutes per night.
 
