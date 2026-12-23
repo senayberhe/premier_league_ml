@@ -47,20 +47,44 @@ Competition from other clubs affects finishing position, so rank by itself can e
 
 The 2005 leveraged takeover and later changes in football control are part of the club's institutional history. But blaming ownership alone would go beyond this performance dataset. To test that claim, we need year-by-year debt and interest, football operating investment, wage spending, transfer spending and sales, and comparable data for rival clubs. The available evidence shows a governance context and substantial squad accounting costs; it does not establish a one-variable explanation.
 
+## Injuries, 2017-18 to 2025-26
+
+The enrichment step now builds a reported injury history for every Premier League club from Transfermarkt records (see the README for how players are matched to clubs). For each club-season it adds up the days that league players were recorded as injured. About 8% of player-seasons cannot be matched safely, so every total is a lower bound, and a spell counts in full in the season it started.
+
+| Season | United days missed | League median | Top-four average | United's rank (1 = most) | United finish |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2017-18 | 1,206 | 868 | 998 | 5 | 2nd |
+| 2018-19 | 1,567 | 1,162 | 1,254 | 5 | 6th |
+| 2019-20 | 1,903 | 1,236 | 1,302 | 2 | 3rd |
+| 2020-21 | 1,252 | 972 | 1,027 | 5 | 2nd |
+| 2021-22 | 889 | 866 | 832 | 10 | 6th |
+| 2022-23 | 1,082 | 941 | 948 | 8 | 3rd |
+| 2023-24 | 1,929 | 1,387 | 1,154 | 5 | 8th |
+| 2024-25 | 1,626 | 1,322 | 1,217 | 5 | 15th |
+| 2025-26 | 1,029 | 1,002 | 955 | 8 | 3rd |
+
+What it shows:
+
+- **United lost more reported days than both the league median and the top-four average in all nine seasons.** Over the nine seasons that is 12,483 days, against about 9,700 for a typical top-four side, or roughly 310 extra days a season. The margin was small in 2021-22 and 2025-26.
+- **The worst seasons were 2019-20 and 2023-24, at about 1,900 days each.** One spell inflates 2019-20: Phil Jones's 455-day knee injury began in June 2020 and is counted entirely in that season. Without it United would still have been above the median and the top-four average. In 2023-24 the losses were spread across many players (Gore, Shaw, Mount, Martínez and others), and in 2024-25 Lisandro Martínez's 292-day cruciate ligament injury was the largest single spell.
+- **Across the league, injury days are only weakly linked to points.** Comparing each club with that season's average, 500 extra reported days goes with about 1.9 fewer points per 38 games. A bootstrap over seasons puts the plausible range at 3.6 fewer to 0.8 more, so the link cannot be told apart from zero. At United's typical excess of about 310 days, injuries would account for a point or two a season at most. That is small next to the fall of 16 points per 38 matches since Ferguson.
+
+So injuries are a real and repeated burden for United, but this data does not make them a main cause of the decline. Three cautions apply. The totals cover recorded spells, not players who played while unfit. Transfermarkt may record high-profile clubs more completely, which would exaggerate United's excess. And days missed do not say how important the injured player was: a first-choice centre-back missing a month matters more than a reserve missing a season.
+
 ## Working conclusion
 
-The data supports this narrower answer: since 2013 United have produced fewer points per match, scored less often and conceded more often, with sharp swings between good and poor seasons. That is consistent with problems converting resources into a balanced, high-performing side. Leadership and recruitment continuity are plausible explanations, but this dataset cannot establish them as causes.
+The data supports this narrower answer: since 2013 United have produced fewer points per match, scored less often and conceded more often, with sharp swings between good and poor seasons. That is consistent with problems converting resources into a balanced, high-performing side. United have also lost more reported days to injury than the top-four average in every season since 2017-18, but across the league that burden is worth only a point or two a season, so it does not explain the size of the fall. Leadership and recruitment continuity are plausible explanations, but this dataset cannot establish them as causes.
 
 ## What to add next
 
-The companion notebook [`man_utd_deep_dive.ipynb`](man_utd_deep_dive.ipynb) includes match-level shot data since 2000-01, manager spells, home/away splits, half-time states, bookmaker expectations, and a post-2013 shot-share robustness check with season-cluster uncertainty and a later-season holdout. Its optional enrichment section defines xG, availability, transfer and player-minute inputs, but those provider datasets have not yet been loaded here; no findings about them are claimed.
+The companion notebook [`man_utd_deep_dive.ipynb`](man_utd_deep_dive.ipynb) includes match-level shot data since 2000-01, manager spells, home/away splits, half-time states, bookmaker expectations, and a post-2013 shot-share robustness check with season-cluster uncertainty and a later-season holdout. Its enrichment section (section 16) builds xG, player minutes, transfers and injuries from public sources. The injury results are summarised above; the xG, squad-continuity and transfer results are shown in the notebook.
 
 To narrow down causes, the next useful additions are:
 
 1. Shot-level expected goals and chance locations, where consistent historical coverage exists.
 2. Transfer fees and sales, wages, player age, minutes, and squad continuity; compare a broader set of clubs and multiple rebuilds.
-3. Injury/availability records, substitutions, and tactical indicators by match.
-4. Models that account for opponent strength, season effects, and small samples, with uncertainty intervals and time-based validation. The folder has a normalized input schema and aggregation functions for these sources, but the source files still need to be added before these hypotheses can be tested.
+3. Player importance for injuries (for example minutes or market value of the injured player), substitutions, and tactical indicators by match.
+4. Models that account for opponent strength, season effects, and small samples, with uncertainty intervals and time-based validation. The folder has a normalized input schema and aggregation functions for these sources.
 
 These additions would help distinguish recruitment, tactical fit, injuries, chance creation, defensive structure, and a rising competitive bar. The current results establish the performance change; they do not yet isolate those mechanisms.
 
@@ -70,6 +94,7 @@ These additions would help distinguish recruitment, tactical fit, injuries, chan
 - Earlier tables can be cross-checked against the [Premier League handbook tables](https://resources.premierleague.pulselive.com/premierleague/document/2025/07/24/99839920-d274-42aa-a2ac-e5612b4f6c61/PL_Handbook_25-26_Digital_24.07.pdf).
 - The Premier League confirms the 2024-25 15th-place finish and 42 points in its [season review](https://www.premierleague.com/en/news/4322001), and United's 2025-26 3rd-place finish and 71 points in its [2025-26 standings](https://www.premierleague.com/en/news/4491977/form-guide-and-upcoming-fixtures-in-2025-26-title-race-for-arsenal-aston-villa-chelsea-manchester-city).
 - The in-progress 2026-27 snapshot (16 matches, 11 points, 20th) uses results through 21 December 2026 and is shown on the [Premier League fixtures page](https://www.premierleague.com/en/clubs/1/fixtures).
+- Injury records come from Transfermarkt injury histories published in [salimt/football-datasets](https://github.com/salimt/football-datasets), matched to clubs with player minutes from the [xgtables.io archive of Understat data](https://www.xgtables.io/understat-data/).
 - Leadership and player-registration accounting context comes from United's [2025 SEC annual filing](https://www.sec.gov/Archives/edgar/data/1549107/000110465925091251/manu-20250630x20f.htm) and [December 2025 interim filing](https://www.sec.gov/Archives/edgar/data/1549107/000110465926020486/manu-20251231xex99d1.htm).
 
 From the project folder, run `uv run python man_utd/analysis/man_utd_analysis.py` to print the era/season summaries and regenerate `images/man_utd_trends.png`. The CSV was cross-checked against the archive above on 2026-12-18 (all 34 seasons matched), and `tests/test_man_utd_analysis.py` checks that the era figures in this write-up still match the data.

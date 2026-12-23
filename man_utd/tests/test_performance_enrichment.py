@@ -289,3 +289,26 @@ def test_injuries_wait_for_player_minutes(monkeypatch, tmp_path):
     monkeypatch.setattr(pe.ma, "_read_cached", offline)
     status = pe.build_inputs(tmp_path, matches=season_matches())
     assert status["injuries.csv"] == "not built: needs player_appearances.csv first"
+
+
+def test_injury_figures_in_findings_match_the_real_data():
+    """The injury numbers quoted in man_utd_findings.md, rebuilt from the real files."""
+    path = pe.ENRICHMENT_DIR / "injuries.csv"
+    if not path.exists():
+        pytest.skip("injuries.csv not built yet; run performance_enrichment.py first")
+    import match_analysis as ma
+    try:
+        matches = ma.load_matches(first=2017, current=None)
+    except RuntimeError:
+        pytest.skip("match data not cached and could not be downloaded")
+    tables = ma.season_table(ma.team_matches(matches))
+    days = pe.summarize_availability(pd.read_csv(path)).merge(
+        tables[["season", "team", "position"]], on=["season", "team"])
+    united = days[days.team == ma.UNITED].set_index("season").reported_days_missed
+    median = days.groupby("season").reported_days_missed.median()
+    top_four = days[days.position <= 4].groupby("season").reported_days_missed.mean()
+
+    assert united.to_dict() == {2017: 1206, 2018: 1567, 2019: 1903, 2020: 1252, 2021: 889,
+                                2022: 1082, 2023: 1929, 2024: 1626, 2025: 1029}
+    assert (united > median).all() and (united > top_four).all()
+    assert united.sum() == 12483 and round(top_four.sum(), -2) == 9700
