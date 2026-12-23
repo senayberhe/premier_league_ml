@@ -85,3 +85,91 @@ def test_scale_team_rates_rejects_bad_targets():
         sf.scale_team_rates(fixtures(), lh, la, "Man Utd", goals_for=0)
     with pytest.raises(ValueError, match="no remaining fixtures"):
         sf.scale_team_rates(fixtures(), lh, la, "Wolves", goals_for=1)
+
+
+def skip_without_live_data(reason):
+    """Skip a real-data check, unless REQUIRE_LIVE_DATA is set (as in the nightly CI job)."""
+    import os
+    if os.environ.get("REQUIRE_LIVE_DATA"):
+        pytest.fail(reason)
+    pytest.skip(reason)
+
+
+def test_forecast_figures_in_findings_match_the_real_data():
+    """The 2026-27 forecast numbers quoted in man_utd_findings.md, rebuilt from the data the
+    season forecast notebook saved for 22 December 2026."""
+    import sys
+    from pathlib import Path
+    import match_analysis as ma
+    import performance_enrichment as pe
+    sys.path.insert(0, str(ma.ROOT.parent / "league_forecast"))
+    import premier_league_predictor as plp
+
+    cache = ma.ROOT / "data" / "cache" / "forecast"
+    paths = cache / "results_2026-12-22.csv", cache / "fixtures_2026-12-22.csv"
+    if not all(path.exists() for path in paths):
+        skip_without_live_data("run man_utd_season_forecast.ipynb first to save its data")
+    results, fixtures = (pd.read_csv(path, parse_dates=["date"]) for path in paths)
+
+    cutoff = pd.Timestamp("2026-12-22")
+    teams, played, future = plp.prepare_schedule(results, fixtures, cutoff, 2026)
+    observed = results.loc[(results.season < 2026) |
+                           ((results.season == 2026) & (results.date <= cutoff))]
+    history, ratings = plp.build_features(observed)
+    ratings.start_season(2026)
+    standings = plp.current_standings(played, teams, plp.deductions_as_of(2026, cutoff))
+    forecast = plp.forecast_remaining(observed, history, ratings, 2026, teams, future,
+                                      plp.ModelSettings(model="hierarchical"))
+    summary = plp.simulate_remaining(teams, standings, future, forecast, ratings,
+                                     n_sims=10_000, played=played)
+    united = summary.set_index("team").loc["Man Utd"]
+    tables = summary.attrs["tables"]
+    club = tables.team("Man Utd")
+
+    assert standings.loc["Man Utd", "points"] == 11 and standings.loc["Man Utd", "played"] == 16
+    assert round(united.expected_final_points) == 40
+    assert (united.p05_points, united.p95_points) == (30, 50)
+    assert round(united.average_finish, 1) == 15.5
+    assert tables.finish_distribution().loc["Man Utd"].idxmax() == 16
+    assert round(100 * united.relegation_probability) == 21
+    assert round(100 * united.top_half_probability) == 3
+    relegation = summary.set_index("team").relegation_probability
+    above_united = relegation[relegation > united.relegation_probability]
+    assert {t: round(100 * p) for t, p in above_united.items()} == {
+        "Ipswich": 89, "Coventry": 75, "Crystal Palace": 52, "Sunderland": 30, "Fulham": 23}
+
+    by_points = sf.chances_by(club, "points")
+    by_points = by_points[by_points.simulations >= 30]
+    assert by_points.index[by_points.stay_up >= 0.9].min() == 38
+    by_wins = sf.chances_by(club, "remaining_wins")
+    assert round(100 * by_wins.stay_up[8]) == 95 and round(100 * by_wins.stay_up[7]) == 80
+    line = sf.position_points(tables.points, tables.finish_position, sf.SAFE_POSITION)
+    assert np.median(line) == 37
+    assert (np.percentile(line, 5), np.percentile(line, 95)) == (33, 41)
+
+    # This season's goal rates (1.31 for, 2.19 against a match): 73% relegated.
+    so_far = standings.loc["Man Utd"]
+    lh, la, _ = sf.scale_team_rates(future, forecast.lh, forecast.la, "Man Utd",
+                                    so_far.gf / so_far.played, so_far.ga / so_far.played)
+    this_season = plp.simulate_league(teams, standings, future, lh, la, n_sims=10_000,
+                                      played=played).set_index("team").loc["Man Utd"]
+    assert round(100 * this_season.relegation_probability) == 73
+
+    # Last season's xG (1.90 for, 1.32 against): about 1%.
+    xg_path = ma.ROOT / "data" / "enrichment" / "xg_team_matches.csv"
+    if xg_path.exists():
+        xg = pe.summarize_xg(pd.read_csv(xg_path))
+        last = xg[(xg.team == ma.UNITED) & (xg.season == 2025)].iloc[0]
+        assert (round(last.xg_for_pg, 2), round(last.xg_against_pg, 2)) == (1.90, 1.32)
+        lh, la, _ = sf.scale_team_rates(future, forecast.lh, forecast.la, "Man Utd",
+                                        last.xg_for_pg, last.xg_against_pg)
+        at_last_season = plp.simulate_league(teams, standings, future, lh, la, n_sims=10_000,
+                                             played=played).set_index("team").loc["Man Utd"]
+        assert round(100 * at_last_season.relegation_probability) == 1
+
+    # History: clubs with 11 points or fewer after 16 matches since 2000-01.
+    tm = ma.team_matches(ma.load_matches(current=None))
+    early = sf.points_after_games(tm, ma.season_table(tm), games=16)
+    alike = early[early.points_after <= 11]
+    assert len(alike) == 37 and (alike.final_position > sf.SAFE_POSITION).sum() == 27
+    assert alike.final_position.min() == 11

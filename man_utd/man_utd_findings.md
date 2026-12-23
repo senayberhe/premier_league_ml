@@ -99,13 +99,38 @@ What it shows:
 
 So injuries are a real and repeated burden for United, but this data does not make them a main cause of the decline. Three cautions apply. The totals cover recorded spells, not players who played while unfit. Transfermarkt may record high-profile clubs more completely, which would exaggerate United's excess. And days missed do not say how important the injured player was: a first-choice centre-back missing a month matters more than a reserve missing a season.
 
+## Where United will finish in 2026-27: the forecast
+
+The notebook [`man_utd_season_forecast.ipynb`](man_utd_season_forecast.ipynb) predicts the end of the current season from results up to 22 December 2026, when United were 20th with 11 points from 16 matches. It learns every club's attack and defence strength from Premier League results since 2010-11 (the hierarchical model, the best in the [league forecast](../league_forecast/README.md)'s model comparison), then plays the 22 remaining matchweeks 10,000 times.
+
+| Outcome | Forecast |
+| --- | ---: |
+| Expected final points | 40 (90% of simulated seasons: 30 to 50) |
+| Most likely finish | 16th (average 15.5) |
+| Relegated | 21% |
+| Top-half finish | 3% |
+| Points that make United 90% safe | 38 |
+
+What it shows:
+
+- **This is a relegation fight, not a race for Europe.** Every one of five models expects 37 to 40 points, and none gives a top-half finish more than a 7% chance. The relegation chance ranges from 21% (hierarchical model) to 37% (CatBoost). Five clubs are more likely to go down than United: Ipswich (89%), Coventry (75%), Crystal Palace (52%), Sunderland (30%) and Fulham (23%).
+- **History is much gloomier than the model.** Since 2000-01, 37 clubs had 11 points or fewer after 16 matches; 27 of them (73%) were relegated, and none finished higher than 11th. The model is more hopeful because it still credits United with the strength that took them to third last season, and 16 matches are a small sample.
+- **What it takes.** The 17th-placed club ends on 37 points in a typical simulated season (90% between 33 and 41). Thirty-eight points makes United safe 90% of the time: 27 more from 22 matches, or 1.23 a match against 0.69 so far. In wins, 8 of the last 22 kept United up in 95% of simulated seasons, and 7 wins in 80%.
+- **Which United is real decides it.** Re-running the simulation with only United's expected goals changed: at last season's chance quality (1.90 xG for and 1.32 against a match), relegation falls to about 1%; if they keep scoring and conceding at this season's rate (1.31 and 2.19 goals a match), it rises to 73%, the same rate as the clubs in the history check.
+
+**How far the forecast can be trusted.** The model was re-run at matchweeks 10, 16, 20 and 30 of every season from 2015-16 to 2025-26, using only the results known at the time: 880 club forecasts. At matchweek 16 its predicted finish was 1.9 places out on average, against 2.3 for a baseline that knows only the table. Its relegation chances meant what they said: clubs given 20-40% went down 33% of the time, against 30% forecast. Its points ranges are too narrow, though: at matchweek 16 the "90% range" held the real points 83% of the time, so United's true range of outcomes is wider than the table above shows. United themselves have been hard to call: their points fell inside the matchweek-16 range in 9 of 11 seasons, but below it in 2024-25 and above it in 2025-26.
+
+Cautions: the model sees only results. It cannot see injuries, a change of manager, January signings or this season's xG, none of which is in free data known before each match. "Europe" in the notebook means a top-seven finish, which approximates the European places. The forecast is a snapshot of 22 December; the notebook updates it when its `AS_OF` date is changed.
+
 ## Working conclusion
 
 The data supports this narrower answer: since 2013 United have produced fewer points per match, scored less often and conceded more often, with sharp swings between good and poor seasons. That is consistent with problems converting resources into a balanced, high-performing side. Since 2017-18, United's xG difference has been below the top-four average in every season, a shortfall worth about 16 points per 38 matches, and their points have often flattered their chances. United have also lost more reported days to injury than the top-four average in every season since 2017-18, but across the league that burden is worth only a point or two a season, so it does not explain the size of the fall. Leadership and recruitment continuity are plausible explanations, but this dataset cannot establish them as causes.
 
+For 2026-27, the forecast as of 22 December puts United in a relegation fight: most likely 16th with about 40 points, and a 21% chance of going down (21-37% across five models). Whether they stay up depends mostly on whether their chance quality returns towards last season's level.
+
 ## What to add next
 
-The companion notebook [`man_utd_deep_dive.ipynb`](man_utd_deep_dive.ipynb) includes match-level shot data since 2000-01, manager spells, home/away splits, half-time states, bookmaker expectations, and a post-2013 shot-share robustness check with season-cluster uncertainty and a later-season holdout. Its enrichment section (section 16) builds xG, player minutes, transfers and injuries from public sources. The xG and injury results are summarised above; the squad-continuity and transfer results are shown in the notebook.
+The companion notebook [`man_utd_deep_dive.ipynb`](man_utd_deep_dive.ipynb) includes match-level shot data since 2000-01, manager spells, home/away splits, half-time states, bookmaker expectations, and a post-2013 shot-share robustness check with season-cluster uncertainty and a later-season holdout. Its enrichment section (section 16) builds xG, player minutes, transfers and injuries from public sources. The xG and injury results are summarised above; the squad-continuity and transfer results are shown in the notebook. The season forecast is summarised above and comes from [`man_utd_season_forecast.ipynb`](man_utd_season_forecast.ipynb).
 
 To narrow down causes, the next useful additions are:
 
@@ -122,6 +147,7 @@ These additions would help distinguish recruitment, tactical fit, injuries, chan
 - Earlier tables can be cross-checked against the [Premier League handbook tables](https://resources.premierleague.pulselive.com/premierleague/document/2025/07/24/99839920-d274-42aa-a2ac-e5612b4f6c61/PL_Handbook_25-26_Digital_24.07.pdf).
 - The Premier League confirms the 2024-25 15th-place finish and 42 points in its [season review](https://www.premierleague.com/en/news/4322001), and United's 2025-26 3rd-place finish and 71 points in its [2025-26 standings](https://www.premierleague.com/en/news/4491977/form-guide-and-upcoming-fixtures-in-2025-26-title-race-for-arsenal-aston-villa-chelsea-manchester-city).
 - The in-progress 2026-27 snapshot (16 matches, 11 points, 20th) uses results through 21 December 2026 and is shown on the [Premier League fixtures page](https://www.premierleague.com/en/clubs/1/fixtures).
+- The 2026-27 forecast uses results from [football-data.co.uk](https://www.football-data.co.uk/) (2010-11 to 2025-26) and [open-matchday](https://github.com/oladeeayo/open-matchday) (2026-27 results and fixtures), up to 22 December 2026.
 - xG comes from Understat's published match figures, via the [xgtables.io archive](https://www.xgtables.io/understat-data/).
 - Injury records come from Transfermarkt injury histories published in [salimt/football-datasets](https://github.com/salimt/football-datasets), matched to clubs with player minutes from the [xgtables.io archive of Understat data](https://www.xgtables.io/understat-data/).
 - Leadership and player-registration accounting context comes from United's [2025 SEC annual filing](https://www.sec.gov/Archives/edgar/data/1549107/000110465925091251/manu-20250630x20f.htm) and [December 2025 interim filing](https://www.sec.gov/Archives/edgar/data/1549107/000110465926020486/manu-20251231xex99d1.htm).
