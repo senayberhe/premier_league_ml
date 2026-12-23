@@ -17,8 +17,10 @@ WORKDIR /app
 # Install the locked packages first, so code changes don't reinstall them.
 # nvidia-nccl is a 200 MB multi-GPU library that xgboost lists on Linux; this
 # project only trains on the CPU, so it is left out.
+# CI builds the Apple Silicon image under emulation, where unpacking large wheels
+# such as CatBoost can outlast uv's default 30-second timeout; allow 5 minutes.
 COPY pyproject.toml uv.lock .python-version ./
-RUN uv sync --frozen --no-install-project --no-install-package nvidia-nccl-cu13 \
+RUN UV_HTTP_TIMEOUT=300 uv sync --frozen --no-install-project --no-install-package nvidia-nccl-cu13 \
     && rm -rf /root/.cache
 
 RUN useradd --create-home --uid 1000 app
