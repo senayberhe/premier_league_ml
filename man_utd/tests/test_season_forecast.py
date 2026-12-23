@@ -134,6 +134,10 @@ def test_forecast_figures_in_findings_match_the_real_data():
     assert round(100 * united.relegation_probability) == 21
     assert round(100 * united.top_half_probability) == 3
     relegation = summary.set_index("team").relegation_probability
+    eighth = club[club.position == 8]
+    assert len(eighth) == 42 and round(100 * (club.position <= 8).mean(), 1) == 0.6
+    assert eighth.points.median() == 55
+    assert tuple(eighth.points.quantile([0.1, 0.9])) == (53, 57)
     above_united = relegation[relegation > united.relegation_probability]
     assert {t: round(100 * p) for t, p in above_united.items()} == {
         "Ipswich": 89, "Coventry": 75, "Crystal Palace": 52, "Sunderland": 30, "Fulham": 23}

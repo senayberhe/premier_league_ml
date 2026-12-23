@@ -6,7 +6,7 @@ Read the write-up in [`man_utd_findings.md`](man_utd_findings.md). It also discu
 
 For the deeper question of **why** United are falling and **how they could get back**, open the notebook [`man_utd_deep_dive.ipynb`](man_utd_deep_dive.ipynb). It uses every Premier League match since 2000-01 (about 10,000 games, with shots, shots on target, half-time scores and bookmaker odds) and has 17 charts. GitHub and VS Code show the saved charts without running anything.
 
-To predict **where United will finish this season**, open [`man_utd_season_forecast.ipynb`](man_utd_season_forecast.ipynb). It simulates the rest of 2026-27 10,000 times with the league forecast's best model, works out the points and wins United need to stay up, compares five models and three what-ifs, and tests the model on 880 club forecasts from 11 past seasons. As of 22 December 2026 it gives United about 40 points, a most likely finish of 16th and a 21% chance of relegation. It gives an exact 8th-place finish about a 0.4% chance and a top-eight finish about 1%.
+To predict **where United will finish this season**, open [`man_utd_season_forecast.ipynb`](man_utd_season_forecast.ipynb). It simulates the rest of 2026-27 10,000 times with the league forecast's best model, works out the points and wins United need to stay up, compares five models and three what-ifs, and tests the model on 880 club forecasts from 11 past seasons. As of 22 December 2026 it gives United about 40 points, a most likely finish of 16th and a 21% chance of relegation. It gives an exact 8th-place finish about a 0.4% chance and a top-eight finish about 0.6%.
 
 ## What's in this folder
 
