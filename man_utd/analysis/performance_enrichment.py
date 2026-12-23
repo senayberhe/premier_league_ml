@@ -107,11 +107,15 @@ def summarize_availability(injuries: pd.DataFrame) -> pd.DataFrame:
                                    "source"}, "injury records")
     if (injuries[["days_missed", "matches_missed"]].dropna() < 0).any().any():
         raise ValueError("missed days and matches cannot be negative")
-    return (injuries.groupby(["season", "team", "source"], as_index=False)
-            .agg(players_with_records=("player", "nunique"),
-                 reported_days_missed=("days_missed", _sum_reported),
-                 reported_matches_missed=("matches_missed", _sum_reported),
-                 injury_records=("player", "size")))
+    summary = (injuries.groupby(["season", "team", "source"], as_index=False)
+               .agg(players_with_records=("player", "nunique"),
+                    reported_spell_days=("days_missed", _sum_reported),
+                    reported_matches_missed=("matches_missed", _sum_reported),
+                    injury_records=("player", "size")))
+    unique_days = injuries.groupby(["season", "team", "source"]).apply(
+        _unique_reported_days, include_groups=False).reset_index(drop=True)
+    summary["reported_days_missed"] = unique_days.to_numpy()
+    return summary
 
 
 # --- Building the inputs from public sources -------------------------------------------
@@ -197,11 +201,19 @@ def xg_from_fixtures(fixtures: pd.DataFrame) -> pd.DataFrame:
     Understat published, falling back to the archive's own sum of shot xG."""
     home_xg = fixtures.home_published_xg.fillna(fixtures.home_xg)
     away_xg = fixtures.away_published_xg.fillna(fixtures.away_xg)
-    sides = [(fixtures.home, home_xg, away_xg), (fixtures.away, away_xg, home_xg)]
+    score = fixtures.score.astype("string").str.extract(r"^(\d+)\s*[-:]\s*(\d+)$")
+    home_goals, away_goals = score[0].astype("Int64"), score[1].astype("Int64")
+    if score.isna().any().any():
+        raise ValueError("xG fixtures contain an unparseable score")
+    sides = [(fixtures.home, fixtures.away, "home", home_xg, away_xg, home_goals, away_goals),
+             (fixtures.away, fixtures.home, "away", away_xg, home_xg, home_goals, away_goals)]
     rows = pd.concat([pd.DataFrame({"season": fixtures.season, "team": team.map(club_name),
-                                    "match_date": fixtures.date, "xg_for": xg_for,
+                                    "opponent": opponent.map(club_name), "venue": venue,
+                                    "match_date": fixtures.date, "home_goals": hg,
+                                    "away_goals": ag, "xg_for": xg_for,
                                     "xg_against": xg_against, "source_model": XG_SOURCE})
-                      for team, xg_for, xg_against in sides], ignore_index=True)
+                      for team, opponent, venue, xg_for, xg_against, hg, ag in sides],
+                     ignore_index=True)
     return rows.sort_values(["season", "match_date", "team"]).reset_index(drop=True)
 
 
@@ -220,12 +232,67 @@ def minutes_from_appearances(appearances: pd.DataFrame, fixtures: pd.DataFrame) 
 
 
 def check_xg_against_matches(xg: pd.DataFrame, matches: pd.DataFrame) -> None:
-    """Each archived season must have 380 matches, every one of which (same season and
-    clubs) is in the match data."""
+    """Verify every xG archive fixture, club, date and score against match results."""
+    required = {"season", "team", "opponent", "venue", "match_date", "home_goals", "away_goals"}
+    missing = required - set(xg.columns)
+    if missing:
+        raise ValueError(f"xG fixtures are missing schedule fields: {', '.join(sorted(missing))}")
     check_clubs(xg, matches, "xG")
+    if xg.duplicated(["season", "team", "match_date"]).any():
+        raise ValueError("xG archive contains duplicate club-match rows")
+    home = xg.loc[xg.venue == "home"]
+    away = xg.loc[xg.venue == "away"]
+    if len(home) != len(away):
+        raise ValueError("xG archive does not have one home and one away row per match")
+    if not xg.venue.isin(["home", "away"]).all():
+        raise ValueError("xG archive has an invalid venue")
+    archive = home[["season", "match_date", "team", "opponent", "home_goals", "away_goals"]].copy()
+    archive = archive.rename(columns={"team": "home", "opponent": "away"})
+    archive["date_key"] = pd.to_datetime(archive.match_date, errors="raise").dt.normalize()
+    archive_keys = set(archive[["season", "date_key", "home", "away", "home_goals", "away_goals"]]
+                       .itertuples(index=False, name=None))
+    actual = matches.loc[matches.season.isin(xg.season),
+                         ["season", "date", "home", "away", "hg", "ag"]].copy()
+    actual["date_key"] = pd.to_datetime(actual.date, errors="raise").dt.normalize()
+    actual_keys = set(actual[["season", "date_key", "home", "away", "hg", "ag"]]
+                      .itertuples(index=False, name=None))
+    if archive_keys != actual_keys:
+        missing_matches = len(actual_keys - archive_keys)
+        extra_matches = len(archive_keys - actual_keys)
+        raise ValueError("xG archive fixtures do not match results by date, clubs and score "
+                         f"({missing_matches} missing, {extra_matches} extra)")
     per_season = xg.groupby("season").size()
     if not per_season.eq(760).all():
         raise ValueError(f"xG seasons without 380 matches: {per_season[per_season != 760].to_dict()}")
+
+
+def _unique_reported_days(group: pd.DataFrame) -> float:
+    """Union dated injury spells per player; keep undated records as reported sums."""
+    if not pd.to_numeric(group.days_missed, errors="coerce").notna().any():
+        return np.nan
+    total = 0.0
+    for _, player in group.groupby("player", dropna=False):
+        days = pd.to_numeric(player.days_missed, errors="coerce")
+        if "from_date" not in player:
+            if days.notna().any():
+                total += float(days.sum(min_count=1))
+            continue
+        starts = pd.to_datetime(player.from_date, errors="coerce")
+        dated = days.notna() & starts.notna() & (days > 0)
+        intervals = sorted((start.normalize(),
+                            (start + pd.to_timedelta(int(duration) - 1, unit="D")).normalize())
+                           for start, duration in zip(starts[dated], days[dated]))
+        merged = []
+        for start, end in intervals:
+            if merged and start <= merged[-1][1] + pd.Timedelta(days=1):
+                merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+            else:
+                merged.append((start, end))
+        total += sum((end - start).days + 1 for start, end in merged)
+        undated = days[~dated]
+        if undated.notna().any():
+            total += float(undated.sum())
+    return total
 
 
 def transfers_from_ewenme(raw: pd.DataFrame) -> pd.DataFrame:

@@ -108,6 +108,17 @@ def test_availability_totals_only_reported_values():
     assert np.isnan(row.reported_matches_missed)  # nothing reported, so not "0 matches"
 
 
+def test_availability_days_merge_overlapping_spells_for_the_same_player():
+    injuries = pd.DataFrame({"season": [2024, 2024, 2024], "team": ["Man United"] * 3,
+                             "player": ["A", "A", "B"], "days_missed": [10, 8, 5],
+                             "matches_missed": [2, 1, 1], "from_date": [
+                                 "2024-08-01", "2024-08-05", "2024-08-01"],
+                             "source": ["provider"] * 3})
+    row = pe.summarize_availability(injuries).iloc[0]
+    assert row.reported_spell_days == 23
+    assert row.reported_days_missed == 17  # A's two spells overlap by six days
+
+
 def test_missing_columns_are_named():
     with pytest.raises(ValueError, match="minutes"):
         pe.squad_continuity(appearances().drop(columns="minutes"))
@@ -125,8 +136,10 @@ def test_club_names_map_to_the_match_data(provider, ours):
 
 
 def season_matches():
-    return pd.DataFrame({"season": [2024, 2024], "home": ["Man United", "Arsenal"],
-                         "away": ["Arsenal", "Man United"]})
+    return pd.DataFrame({"season": [2024, 2024],
+                         "date": pd.to_datetime(["2024-08-16", "2024-08-24"]),
+                         "home": ["Man United", "Arsenal"], "away": ["Arsenal", "Man United"],
+                         "hg": [1, 2], "ag": [0, 0]})
 
 
 def test_unknown_clubs_are_named_in_the_error():
@@ -140,9 +153,18 @@ def fixtures():
     return pd.DataFrame({"season": [2024, 2024], "fixture_id": [1, 2],
                          "date": ["2024-08-16", "2024-08-24"],
                          "home": ["Manchester United", "Arsenal FC"],
-                         "away": ["Arsenal FC", "Manchester United"],
+                         "away": ["Arsenal FC", "Manchester United"], "score": ["1-0", "2-0"],
                          "home_xg": [1.0, 2.0], "away_xg": [0.5, 0.7],
                          "home_published_xg": [1.1, np.nan], "away_published_xg": [0.6, np.nan]})
+
+
+def test_xg_archive_must_match_results_by_fixture_date_club_and_score():
+    archive = pe.xg_from_fixtures(fixtures())
+    actual = season_matches()
+    # A complete archive isn't required in this unit fixture; this isolates exact match keys.
+    archive = archive.rename(columns={"season": "season"})
+    with pytest.raises(ValueError, match="date, clubs and score"):
+        pe.check_xg_against_matches(archive, actual.assign(ag=[1, 0]))
 
 
 def test_xg_rows_give_each_club_its_own_view():
@@ -150,6 +172,8 @@ def test_xg_rows_give_each_club_its_own_view():
     assert len(xg) == 4
     united_home = xg[(xg.team == "Man United") & (xg.match_date == "2024-08-16")].iloc[0]
     assert (united_home.xg_for, united_home.xg_against) == (1.1, 0.6)  # published xG first
+    assert (united_home.opponent, united_home.venue, united_home.home_goals, united_home.away_goals) == (
+        "Arsenal", "home", 1, 0)
     united_away = xg[(xg.team == "Man United") & (xg.match_date == "2024-08-24")].iloc[0]
     assert (united_away.xg_for, united_away.xg_against) == (0.7, 2.0)  # falls back to shot sum
     assert pe.summarize_xg(xg).matches.tolist() == [2, 2]  # the output fits the xG schema
@@ -318,10 +342,22 @@ def test_injury_figures_in_findings_match_the_real_data():
     median = days.groupby("season").reported_days_missed.median()
     top_four = days[days.position <= 4].groupby("season").reported_days_missed.mean()
 
-    assert united.to_dict() == {2017: 1206, 2018: 1567, 2019: 1903, 2020: 1252, 2021: 889,
-                                2022: 1082, 2023: 1929, 2024: 1626, 2025: 1029}
+    assert united.to_dict() == {2017: 1205, 2018: 1567, 2019: 1903, 2020: 1252, 2021: 889,
+                                2022: 1082, 2023: 1913, 2024: 1554, 2025: 1029}
     assert (united > median).all() and (united > top_four).all()
-    assert united.sum() == 12483 and round(top_four.sum(), -2) == 9700
+    assert united.sum() == 12394 and round(top_four.sum(), -2) == 9600
+
+    club_seasons = days.merge(tables[["season", "team", "ppg"]], on=["season", "team"])
+    club_seasons["days_per_500"] = (
+        club_seasons.reported_days_missed
+        - club_seasons.groupby("season").reported_days_missed.transform("mean")) / 500
+    club_seasons["ppg_vs_league"] = (
+        club_seasons.ppg - club_seasons.groupby("season").ppg.transform("mean"))
+    line = ma.fit_line(club_seasons.days_per_500, club_seasons.ppg_vs_league)
+    low, high = ma.bootstrap_slope_by_season(
+        club_seasons, "days_per_500", target="ppg_vs_league")
+    assert round(line["slope"] * 38, 2) == -1.87
+    assert (round(low * 38, 2), round(high * 38, 2)) == (-3.65, 0.63)
 
 
 def test_xg_figures_in_findings_match_the_real_data():
