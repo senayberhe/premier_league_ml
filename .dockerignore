@@ -11,5 +11,5 @@
 # Downloaded provider data belongs to its providers: never put it in the image.
 man_utd/data/cache
 man_utd/data/enrichment
-champion_probabilities.csv
+**/champion_probabilities.csv
 output

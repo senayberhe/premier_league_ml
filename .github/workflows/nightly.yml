@@ -43,7 +43,7 @@ jobs:
           --output "$RUNNER_TEMP/man_utd_deep_dive.ipynb" --ExecutePreprocessor.timeout=900
 
       - name: Run the title forecast on real data
-        run: uv run python premier_league_predictor.py --simulations 2000 --output "$RUNNER_TEMP/forecast.csv"
+        run: uv run python league_forecast/premier_league_predictor.py --simulations 2000 --output "$RUNNER_TEMP/forecast.csv"
 
       - name: All tests, including the findings checks
         run: uv run pytest -q -rs

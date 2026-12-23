@@ -1,7 +1,7 @@
 """Premier League title forecasting: historical match -> Poisson goals -> season simulation.
 
 Run with internet access:
-    python premier_league_predictor.py --as-of 2026-11-18 --simulations 10000
+    python league_forecast/premier_league_predictor.py --as-of 2026-11-18 --simulations 10000
 
 Data: football-data.co.uk (historical) and open-matchday (current results/fixtures).
 Educational model, not a betting recommendation. Date is an end-of-day cutoff.
