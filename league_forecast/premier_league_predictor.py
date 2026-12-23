@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 from typing import NamedTuple
 from datetime import date, timedelta
 from pathlib import Path
+import time
+import urllib.error
 import warnings
 
 import numpy as np
@@ -62,13 +64,33 @@ def season_code(start_year: int) -> str:
     return f"{start_year % 100:02d}{(start_year + 1) % 100:02d}"
 
 
+# A plain, generic name: some hosts throttle Python's default "Python-urllib" user agent.
+USER_AGENT = "premier-league-analysis/1.0"
+DOWNLOAD_ATTEMPTS = 3
+RETRY_WAIT_SECONDS = 5
+
+
+def read_csv_url(url: str, **kwargs) -> pd.DataFrame:
+    """pd.read_csv for a URL, tried up to DOWNLOAD_ATTEMPTS times. Data sites sometimes drop
+    a connection; waiting a little and trying again usually works. A missing file (HTTP 404)
+    fails at once, because trying again can't fix it."""
+    for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
+        try:
+            return pd.read_csv(url, storage_options={"User-Agent": USER_AGENT}, **kwargs)
+        except Exception as exc:
+            missing = isinstance(exc, urllib.error.HTTPError) and exc.code == 404
+            if missing or attempt == DOWNLOAD_ATTEMPTS:
+                raise
+            time.sleep(RETRY_WAIT_SECONDS * attempt)
+
+
 def download_data(first_season: int, current_season: int):
     """Download match data (internet needed). Times are not used to avoid guesswork."""
     historical = []
     for yr in range(first_season, current_season):
         url = f"{BASE_HISTORY}/{season_code(yr)}/E0.csv"
         try:
-            raw = pd.read_csv(url, low_memory=False)
+            raw = read_csv_url(url, low_memory=False)
         except Exception as exc:
             raise RuntimeError(f"Could not download historical season {yr}: {url}") from exc
         required = {"Date", "HomeTeam", "AwayTeam", "FTHG", "FTAG"}
@@ -86,8 +108,8 @@ def download_data(first_season: int, current_season: int):
     current_url = f"{BASE_CURRENT}/results_{season_code(current_season)}.csv"
     fixture_url = f"{BASE_CURRENT}/fixtures_{season_code(current_season)}.csv"
     try:
-        played = pd.read_csv(current_url)
-        fixtures = pd.read_csv(fixture_url)
+        played = read_csv_url(current_url)
+        fixtures = read_csv_url(fixture_url)
     except Exception as exc:
         raise RuntimeError(f"Could not download current data: {current_url}, {fixture_url}") from exc
     required_current = {"date", "home", "away", "ft_home", "ft_away"}
@@ -715,9 +737,10 @@ def origin_cutoff(season_results: pd.DataFrame, matchweek: int) -> pd.Timestamp:
     return dates.iloc[n_played - 1].normalize()
 
 
-def season_champion(season_results: pd.DataFrame,
-                    deductions: dict[str, int] | None = None) -> str:
-    """Champion of a completed season under Rule C.17, after any points deductions."""
+def final_table(season_results: pd.DataFrame,
+                deductions: dict[str, int] | None = None) -> pd.DataFrame:
+    """Final table of a completed season under Rule C.17, after any points deductions:
+    one row per club, best first, with its points and final position."""
     teams = sorted(set(season_results.home) | set(season_results.away))
     table = current_standings(season_results, teams, deductions)
     idx = {team: i for i, team in enumerate(teams)}
@@ -726,13 +749,29 @@ def season_champion(season_results: pd.DataFrame,
     points, gf = table["points"].to_numpy()[None, :], table["gf"].to_numpy()[None, :]
     gd = gf - table["ga"].to_numpy()[None, :]
     order, _ = rank_tables(points, gd, gf, np.zeros(points.shape),
-                                      lambda s, h, a: results.get((h, a)))
-    first, second = order[0, -1], order[0, -2]
-    if (points[0, first], gd[0, first], gf[0, first]) == (
-            points[0, second], gd[0, second], gf[0, second]):
-        warnings.warn(f"{teams[first]} and {teams[second]} are level on points, GD and GF; "
+                           lambda s, h, a: results.get((h, a)))
+    best_first = order[0, ::-1]
+    return pd.DataFrame({"team": [teams[k] for k in best_first],
+                         "points": points[0, best_first], "gd": gd[0, best_first],
+                         "gf": gf[0, best_first],
+                         "position": np.arange(1, len(teams) + 1)})
+
+
+def season_champion(season_results: pd.DataFrame,
+                    deductions: dict[str, int] | None = None) -> str:
+    """Champion of a completed season under Rule C.17, after any points deductions."""
+    table = final_table(season_results, deductions)
+    first, second = table.iloc[0], table.iloc[1]
+    if (first.points, first.gd, first.gf) == (second.points, second.gd, second.gf):
+        warnings.warn(f"{first.team} and {second.team} are level on points, GD and GF; "
                       "the title is decided by head-to-head (or a play-off if still level).")
-    return teams[first]
+    return first.team
+
+
+# What forecast_from_origin keeps for every club, from both the model and the baseline.
+CLUB_FORECAST_COLUMNS = ["title_probability", "expected_final_points", "p05_points",
+                         "p95_points", "average_finish", "top_four_probability",
+                         "top_half_probability", "relegation_probability"]
 
 
 def forecast_from_origin(results: pd.DataFrame, season: int, matchweek: int,
@@ -749,7 +788,9 @@ def forecast_from_origin(results: pd.DataFrame, season: int, matchweek: int,
     and away goals and starts from the same real table, so it knows the table at the
     cutoff but nothing else about the teams.
 
-    Returns (matches, title): one row per remaining match and one row per club.
+    Returns (matches, title): one row per remaining match and one row per club. Each club
+    row has the model's and the baseline's forecast (CLUB_FORECAST_COLUMNS) and the club's
+    real final points and position.
     """
     season_games = results.loc[results.season == season].sort_values(["date", "home", "away"])
     teams = sorted(set(season_games.home) | set(season_games.away))
@@ -797,9 +838,12 @@ def forecast_from_origin(results: pd.DataFrame, season: int, matchweek: int,
         matches[f"p_{name}"] = model_p[:, k]
         matches[f"baseline_p_{name}"] = base_p[:, k]
 
-    title = model_sim[["team", "title_probability"]].merge(
-        base_sim[["team", "title_probability"]].rename(
-            columns={"title_probability": "baseline_title_probability"}), on="team")
+    title = model_sim[["team", *CLUB_FORECAST_COLUMNS]].merge(
+        base_sim[["team", *CLUB_FORECAST_COLUMNS]].rename(
+            columns={c: f"baseline_{c}" for c in CLUB_FORECAST_COLUMNS}), on="team")
+    final = final_table(season_games, deductions_as_of(season)).set_index("team")
+    title["final_points"] = title["team"].map(final["points"])
+    title["final_position"] = title["team"].map(final["position"])
     title["season"] = season
     title["matchweek"] = matchweek
     title["cutoff"] = cutoff
@@ -907,6 +951,72 @@ def rolling_origin_backtest(results: pd.DataFrame, test_seasons: list[int],
     matches = pd.concat(match_parts, ignore_index=True)
     titles = title_scores(pd.concat(title_parts, ignore_index=True), n_sims)
     return matches, titles
+
+
+def club_forecast_backtest(results: pd.DataFrame, test_seasons: list[int],
+                           matchweeks=DEFAULT_ORIGIN_MATCHWEEKS, n_sims: int = 2000,
+                           seed: int = 0, settings: ModelSettings = ModelSettings(),
+                           path_simulation: bool = True) -> pd.DataFrame:
+    """Every club's forecast finish from each origin, next to where it really finished.
+
+    The same forecasts as rolling_origin_backtest, kept one row per (season, matchweek,
+    club) instead of being reduced to a title score, so any club's forecast can be checked.
+    """
+    if not matchweeks:
+        raise ValueError("The club backtest needs at least one matchweek.")
+    parts = [forecast_from_origin(results, season, matchweek, n_sims, seed, settings,
+                                  path_simulation)[1]
+             for season in test_seasons for matchweek in matchweeks]
+    return pd.concat(parts, ignore_index=True)
+
+
+def finish_scores(clubs: pd.DataFrame) -> pd.DataFrame:
+    """Score club finish forecasts (from club_forecast_backtest) per origin matchweek.
+
+    finish_error: average |forecast average finish - real position|, in places.
+    points_error: average |forecast expected points - real points|.
+    interval_coverage: share of clubs whose real points fell inside the forecast's 5th-95th
+    percentile range; about 0.90 means the ranges are as wide as they should be.
+    relegation_brier, top_four_brier: Brier score of those yes/no forecasts (0 is perfect).
+    Every score also comes for the baseline, which knows the table but not the teams.
+    """
+    rows = []
+    for matchweek, group in clubs.groupby("matchweek"):
+        n = group["final_position"].max()
+        relegated = (group["final_position"] > n - RELEGATED).astype(float)
+        top_four = (group["final_position"] <= TOP_FOUR).astype(float)
+        row = {"matchweek": matchweek, "club_seasons": len(group)}
+        for prefix in ("", "baseline_"):
+            row[f"{prefix}finish_error"] = float(
+                (group[f"{prefix}average_finish"] - group["final_position"]).abs().mean())
+            row[f"{prefix}points_error"] = float(
+                (group[f"{prefix}expected_final_points"] - group["final_points"]).abs().mean())
+            row[f"{prefix}interval_coverage"] = float(
+                group["final_points"].between(group[f"{prefix}p05_points"],
+                                              group[f"{prefix}p95_points"]).mean())
+            row[f"{prefix}relegation_brier"] = float(
+                ((group[f"{prefix}relegation_probability"] - relegated) ** 2).mean())
+            row[f"{prefix}top_four_brier"] = float(
+                ((group[f"{prefix}top_four_probability"] - top_four) ** 2).mean())
+        rows.append(row)
+    return pd.DataFrame(rows).set_index("matchweek")
+
+
+def binary_calibration(probs, happened, edges=(0, 0.05, 0.2, 0.4, 0.6, 0.8, 0.95, 1)):
+    """Reliability table for one yes/no event, such as relegation: per probability bin,
+    the average forecast vs. how often the event really happened. The bins are narrow near
+    0 and 1, where most forecasts of a rare event fall."""
+    probs, happened = np.asarray(probs, dtype=float), np.asarray(happened, dtype=float)
+    bins = np.clip(np.digitize(probs, edges[1:-1], right=True), 0, len(edges) - 2)
+    rows = []
+    for b in range(len(edges) - 1):
+        in_bin = bins == b
+        if in_bin.any():
+            rows.append({"bin": f"{edges[b]:.2f}-{edges[b + 1]:.2f}",
+                         "forecasts": int(in_bin.sum()),
+                         "forecast": float(probs[in_bin].mean()),
+                         "observed": float(happened[in_bin].mean())})
+    return pd.DataFrame(rows)
 
 
 def rolling_origin_report(results: pd.DataFrame, test_seasons: list[int],
@@ -1368,11 +1478,45 @@ def simulate_league_outcomes(teams: list[str], standings: pd.DataFrame, future: 
     return summarize_simulations(teams, standings, future, future_hg, future_ag, rng, played)
 
 
+TOP_FOUR = 4
+TOP_HALF = 10
+RELEGATED = 3  # the bottom three go down
+
+
+# eq=False: compare by identity. pandas 3 compares attrs with == when it merges tables,
+# and == on numpy arrays raises instead of giving True or False.
+@dataclass(frozen=True, eq=False)
+class SimulatedTables:
+    """Every simulated final table, for questions the summary can't answer (such as "how
+    often does a club with 40 points stay up?"). Arrays are (simulation, club), with clubs
+    in the order of `teams`."""
+    teams: list[str]
+    points: np.ndarray
+    finish_position: np.ndarray  # 1 = champion
+    remaining_wins: np.ndarray   # wins in the simulated (not yet played) fixtures
+
+    def team(self, name: str) -> pd.DataFrame:
+        """One club's final points, finish and remaining wins in each simulated season."""
+        k = self.teams.index(name)
+        return pd.DataFrame({"points": self.points[:, k],
+                             "position": self.finish_position[:, k],
+                             "remaining_wins": self.remaining_wins[:, k]})
+
+    def finish_distribution(self) -> pd.DataFrame:
+        """Share of simulated seasons each club finishes in each position (clubs x 1..n)."""
+        n = len(self.teams)
+        counts = np.stack([np.bincount(self.finish_position[:, k], minlength=n + 1)[1:]
+                           for k in range(n)])
+        return pd.DataFrame(counts / len(self.points), index=self.teams,
+                            columns=pd.RangeIndex(1, n + 1, name="position"))
+
+
 def summarize_simulations(teams: list[str], standings: pd.DataFrame, future: pd.DataFrame,
                           future_hg: np.ndarray, future_ag: np.ndarray, rng,
                           played: pd.DataFrame | None = None) -> pd.DataFrame:
     """Turn simulated scorelines (one row per future fixture, one column per simulated
-    season) into final tables, and summarize title chances, points and finishes."""
+    season) into final tables, and summarize title chances, points and finishes. Every
+    simulated table is kept in output.attrs["tables"] (a SimulatedTables)."""
     n_sims = future_hg.shape[1]
     team_to_idx = {name: i for i, name in enumerate(teams)}
     home = np.array([team_to_idx[t] for t in future["home"]], dtype=int)
@@ -1388,7 +1532,10 @@ def summarize_simulations(teams: list[str], standings: pd.DataFrame, future: pd.
     np.add.at(ga, home, future_ag)
     np.add.at(gf, away, future_ag)
     np.add.at(ga, away, future_hg)
-    points, gf, ga = points.T, gf.T, ga.T
+    wins = np.zeros((len(teams), n_sims), dtype=np.int16)
+    np.add.at(wins, home, future_hg > future_ag)
+    np.add.at(wins, away, future_ag > future_hg)
+    points, gf, ga, wins = points.T, gf.T, ga.T, wins.T
 
     gd = gf - ga
     goals = None
@@ -1418,12 +1565,35 @@ def summarize_simulations(teams: list[str], standings: pd.DataFrame, future: pd.
         "p05_points": np.percentile(points, 5, axis=0),
         "p95_points": np.percentile(points, 95, axis=0),
         "average_finish": finish_position.mean(axis=0),
+        "top_four_probability": (finish_position <= TOP_FOUR).mean(axis=0),
+        "top_half_probability": (finish_position <= TOP_HALF).mean(axis=0),
+        "relegation_probability": (finish_position > len(teams) - RELEGATED).mean(axis=0),
         "current_points": standings.loc[teams, "points"].to_numpy(),
         "played": standings.loc[teams, "played"].to_numpy(),
     }).sort_values(["title_probability", "expected_final_points"], ascending=False)
     output = output.reset_index(drop=True)
     output.attrs["tiebreak_changed_champion"] = changed
+    output.attrs["tables"] = SimulatedTables(list(teams), points, finish_position, wins)
     return output
+
+
+def simulate_remaining(teams: list[str], standings: pd.DataFrame, future: pd.DataFrame,
+                       forecast: RemainingForecast, ratings: "LiveRatings", n_sims: int = 10000,
+                       seed: int = 42, played: pd.DataFrame | None = None,
+                       path_simulation: bool = True) -> pd.DataFrame:
+    """Simulate the rest of the season the way the fitted model calls for: with ratings that
+    update after every simulated match (glm with path_simulation), from a classifier's
+    home/draw/away probabilities, or from fixed expected goals (everything else)."""
+    # With no fixtures left (a completed season) the simulation just reports the champion.
+    if path_simulation and forecast.models is not None and len(future):
+        return simulate_league_path(teams, standings, future, forecast.models, ratings,
+                                    n_sims=n_sims, seed=seed, played=played, rho=forecast.rho)
+    if forecast.probs is not None:
+        return simulate_league_outcomes(teams, standings, future, forecast.probs, forecast.lh,
+                                        forecast.la, n_sims=n_sims, seed=seed, played=played,
+                                        rho=forecast.rho)
+    return simulate_league(teams, standings, future, forecast.lh, forecast.la, n_sims=n_sims,
+                           seed=seed, played=played, rho=forecast.rho)
 
 
 def check_shots_available(current_played: pd.DataFrame, settings: ModelSettings) -> None:
@@ -1479,16 +1649,10 @@ def run(as_of: str, simulations: int, first_season: int, current_season: int,
     if deductions:
         print(f"Points deductions applied: {deductions}")
     standings = current_standings(current_played, teams, deductions)
-    # With no fixtures left (a completed season) the simulation just reports the champion.
-    if path_simulation and models is not None and len(future):
-        summary = simulate_league_path(teams, standings, future, models, ratings,
-                                       n_sims=simulations, played=current_played, rho=rho)
-    elif outcome_probs is not None:
-        summary = simulate_league_outcomes(teams, standings, future, outcome_probs, lh, la,
-                                           n_sims=simulations, played=current_played, rho=rho)
-    else:
-        summary = simulate_league(teams, standings, future, lh, la, n_sims=simulations,
-                                  played=current_played, rho=rho)
+    summary = simulate_remaining(teams, standings, future,
+                                 RemainingForecast(lh, la, rho, models, outcome_probs), ratings,
+                                 n_sims=simulations, played=current_played,
+                                 path_simulation=path_simulation)
     print(f"\nCHAMPIONSHIP PROJECTIONS AS OF {cutoff.date()}")
     print(f"Completed matches: {len(current_played)}, remaining fixtures: {len(future)}")
     show = summary.copy()

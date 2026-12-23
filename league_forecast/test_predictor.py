@@ -978,3 +978,183 @@ def test_cli_model_choices_and_compare_flag():
     args = build_parser().parse_args(["--model", "xgboost", "--compare-models"])
     assert settings_from_args(args).model == "xgboost" and args.compare_models
     assert build_parser().parse_args([]).compare_models is False
+
+
+def _small_simulation(n_sims=3000):
+    from synthetic_demo import make_data
+    from premier_league_predictor import prepare_schedule
+    history, current_played, current_fixtures = make_data()
+    observed = pd.concat([history, current_played], ignore_index=True)
+    teams, completed, remaining = prepare_schedule(
+        observed, current_fixtures, current_played.date.max(), current_season=2026)
+    _, ratings = build_features(observed)
+    home_model, away_model = fit_goal_models(build_features(history)[0])
+    from premier_league_predictor import fixture_features
+    lh, la = predict_goals((home_model, away_model), fixture_features(remaining, ratings))
+    standings = current_standings(completed, teams)
+    return simulate_league(teams, standings, remaining, lh, la, n_sims=n_sims, seed=1,
+                           played=completed), standings, remaining
+
+
+def test_finish_probabilities_add_up_across_clubs():
+    summary, _, _ = _small_simulation()
+    # Every simulated season has exactly 4 top-four clubs, 10 top-half and 3 relegated.
+    assert np.isclose(summary.top_four_probability.sum(), 4)
+    assert np.isclose(summary.top_half_probability.sum(), 10)
+    assert np.isclose(summary.relegation_probability.sum(), 3)
+    assert summary.relegation_probability.between(0, 1).all()
+
+
+def test_simulated_tables_match_the_summary():
+    summary, standings, remaining = _small_simulation()
+    tables = summary.attrs["tables"]
+    distribution = tables.finish_distribution()
+    assert np.allclose(distribution.sum(axis=1), 1) and np.allclose(distribution.sum(axis=0), 1)
+    for row in summary.itertuples():
+        club = tables.team(row.team)
+        assert np.isclose(club.points.mean(), row.expected_final_points)
+        assert np.isclose((club.position > 17).mean(), row.relegation_probability)
+        # Wins in the remaining fixtures are worth 3 points each, and never more than
+        # the club has games left.
+        games_left = ((remaining.home == row.team) | (remaining.away == row.team)).sum()
+        gained = club.points - standings.loc[row.team, "points"]
+        assert (gained >= 3 * club.remaining_wins).all()
+        assert (club.remaining_wins <= games_left).all()
+
+
+def test_summaries_with_simulated_tables_can_still_be_merged():
+    # Regression: pandas 3 compares attrs with == when merging, which failed on the
+    # numpy arrays inside the simulated tables.
+    first, _, _ = _small_simulation(n_sims=200)
+    second, _, _ = _small_simulation(n_sims=200)
+    merged = first[["team", "title_probability"]].merge(
+        second[["team", "title_probability"]], on="team")
+    assert len(merged) == 20
+
+
+def test_final_table_ranks_points_then_goal_difference():
+    from premier_league_predictor import final_table
+    results = pd.DataFrame([
+        {"home": "A", "away": "B", "hg": 1, "ag": 0}, {"home": "B", "away": "A", "hg": 1, "ag": 0},
+        {"home": "A", "away": "C", "hg": 3, "ag": 0}, {"home": "C", "away": "A", "hg": 0, "ag": 0},
+        {"home": "B", "away": "C", "hg": 1, "ag": 0}, {"home": "C", "away": "B", "hg": 0, "ag": 0},
+    ])
+    table = final_table(results)
+    # A and B both have 7 points; A's goal difference (+3) beats B's (+1).
+    assert table.team.tolist() == ["A", "B", "C"]
+    assert table.points.tolist() == [7, 7, 2] and table.position.tolist() == [1, 2, 3]
+    assert final_table(results, {"A": 1}).team.tolist() == ["B", "A", "C"]
+
+
+def test_club_backtest_has_every_club_with_its_real_finish():
+    import premier_league_predictor as plp
+    results = _synthetic_results()
+    clubs = plp.club_forecast_backtest(results, [2024, 2025], matchweeks=[10, 20], n_sims=300,
+                                       path_simulation=False)
+    assert len(clubs) == 2 * 2 * 20
+    for (season, _), group in clubs.groupby(["season", "matchweek"]):
+        final = plp.final_table(results[results.season == season]).set_index("team")
+        assert sorted(group.final_position) == list(range(1, 21))
+        assert group.set_index("team").final_points.sort_index().equals(final.points.sort_index())
+        assert np.isclose(group.relegation_probability.sum(), 3)
+        assert group.loc[group.champion, "final_position"].tolist() == [1]
+    scores = plp.finish_scores(clubs)
+    assert list(scores.index) == [10, 20] and (scores.club_seasons == 40).all()
+    # Knowing the teams should place clubs better than knowing only the table.
+    assert (scores.finish_error < scores.baseline_finish_error).all()
+
+
+def test_finish_scores_on_a_hand_made_forecast():
+    from premier_league_predictor import finish_scores
+    clubs = pd.DataFrame({
+        "matchweek": 10, "final_position": [1, 2, 3, 4], "final_points": [80, 70, 30, 20],
+        "average_finish": [1.0, 3.0, 3.0, 4.0], "expected_final_points": [80, 60, 30, 25],
+        "p05_points": [70, 65, 20, 21], "p95_points": [90, 75, 40, 30],
+        "relegation_probability": [0.0, 0.0, 0.5, 1.0], "top_four_probability": 1.0,
+    })
+    for column in ["average_finish", "expected_final_points", "p05_points", "p95_points",
+                   "relegation_probability", "top_four_probability"]:
+        clubs[f"baseline_{column}"] = clubs[column]
+    row = finish_scores(clubs).loc[10]
+    assert np.isclose(row.finish_error, 1 / 4)            # one club one place out
+    assert np.isclose(row.points_error, (10 + 5) / 4)
+    assert np.isclose(row.interval_coverage, 3 / 4)       # 20 points is below 21
+    # With 4 clubs, "relegated" is the bottom three: positions 2-4.
+    assert np.isclose(row.relegation_brier, (0 + 1 + 0.25 + 0) / 4)
+    assert np.isclose(row.top_four_brier, 0)
+
+
+def test_binary_calibration_bins_forecasts_and_counts_outcomes():
+    from premier_league_predictor import binary_calibration
+    table = binary_calibration([0.0, 0.02, 0.5, 0.55, 1.0], [0, 0, 1, 0, 1])
+    assert table.bin.tolist() == ["0.00-0.05", "0.40-0.60", "0.95-1.00"]
+    assert table.forecasts.tolist() == [2, 2, 1]
+    assert np.allclose(table.observed, [0, 0.5, 1])
+
+
+def test_simulate_remaining_picks_the_simulation_for_the_model():
+    import premier_league_predictor as plp
+    teams, standings, remaining, models, ratings, completed = _path_inputs()
+    X = pd.DataFrame([ratings.features(r.home, r.away) for r in remaining.itertuples()])
+    lh, la = predict_goals(models, X)
+    probs = result_probabilities(lh, la)
+    kw = dict(n_sims=300, seed=5, played=completed)
+    cases = [
+        (plp.RemainingForecast(lh, la, 0.0, models), True,
+         plp.simulate_league_path(teams, standings, remaining, models, ratings, **kw)),
+        (plp.RemainingForecast(lh, la, 0.0, models), False,
+         plp.simulate_league(teams, standings, remaining, lh, la, **kw)),
+        (plp.RemainingForecast(lh, la, 0.0, None, probs), True,
+         plp.simulate_league_outcomes(teams, standings, remaining, probs, lh, la, **kw)),
+    ]
+    for forecast, path, expected in cases:
+        got = plp.simulate_remaining(teams, standings, remaining, forecast, ratings,
+                                     path_simulation=path, **kw)
+        assert np.allclose(got.expected_final_points, expected.expected_final_points)
+
+
+def test_downloads_retry_a_dropped_connection(monkeypatch):
+    # Regression: football-data.co.uk sometimes closes the connection mid-download, which
+    # used to stop the whole forecast on the first try.
+    import http.client
+    import premier_league_predictor as plp
+    calls, waits = [], []
+
+    def flaky_read_csv(url, **kwargs):
+        calls.append(kwargs["storage_options"]["User-Agent"])
+        if len(calls) < 3:
+            raise http.client.RemoteDisconnected("Remote end closed connection")
+        return pd.DataFrame({"a": [1]})
+
+    monkeypatch.setattr(plp.pd, "read_csv", flaky_read_csv)
+    monkeypatch.setattr(plp.time, "sleep", waits.append)
+    assert plp.read_csv_url("https://example.com/E0.csv").a.tolist() == [1]
+    assert calls == [plp.USER_AGENT] * 3 and "urllib" not in plp.USER_AGENT.lower()
+    assert waits == [5, 10]  # a little longer each time
+
+
+def test_downloads_give_up_after_three_tries_and_at_once_on_404(monkeypatch):
+    import urllib.error
+    import premier_league_predictor as plp
+    monkeypatch.setattr(plp.time, "sleep", lambda seconds: None)
+    calls = []
+
+    def always_down(url, **kwargs):
+        calls.append(url)
+        raise ConnectionResetError("reset")
+
+    monkeypatch.setattr(plp.pd, "read_csv", always_down)
+    with pytest.raises(ConnectionResetError):
+        plp.read_csv_url("https://example.com/E0.csv")
+    assert len(calls) == 3
+
+    calls.clear()
+
+    def missing(url, **kwargs):
+        calls.append(url)
+        raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+
+    monkeypatch.setattr(plp.pd, "read_csv", missing)
+    with pytest.raises(RuntimeError, match="historical season 2030"):
+        plp.download_data(2030, 2031)
+    assert len(calls) == 1

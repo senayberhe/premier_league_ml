@@ -1,5 +1,5 @@
 # Once a day: download the real data from scratch, rebuild the Man Utd inputs,
-# run the deep-dive notebook and the forecast, and check the numbers quoted in
+# run the two Man Utd notebooks and the forecast, and check the numbers quoted in
 # man_utd_findings.md. A broken data source or a stale figure fails this job
 # without slowing down normal pushes. Nothing downloaded is kept or published.
 name: Nightly live-data check
@@ -41,6 +41,12 @@ jobs:
         run: >
           uv run jupyter nbconvert --to notebook --execute man_utd_deep_dive.ipynb
           --output "$RUNNER_TEMP/man_utd_deep_dive.ipynb" --ExecutePreprocessor.timeout=900
+
+      - name: Run the Man Utd season forecast notebook
+        working-directory: man_utd
+        run: >
+          uv run jupyter nbconvert --to notebook --execute man_utd_season_forecast.ipynb
+          --output "$RUNNER_TEMP/man_utd_season_forecast.ipynb" --ExecutePreprocessor.timeout=1200
 
       - name: Run the title forecast on real data
         run: uv run python league_forecast/premier_league_predictor.py --simulations 2000 --output "$RUNNER_TEMP/forecast.csv"
