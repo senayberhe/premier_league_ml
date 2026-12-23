@@ -1,5 +1,8 @@
-"""Let the tests import the modules in ../analysis by name."""
+"""Let the tests import the modules in ../analysis, and the league forecast they build on,
+by name."""
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "analysis"))
+ROOT = Path(__file__).resolve().parent.parent  # the man_utd folder
+sys.path.insert(0, str(ROOT.parent / "league_forecast"))
+sys.path.insert(0, str(ROOT / "analysis"))
