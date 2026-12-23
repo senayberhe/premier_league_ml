@@ -122,6 +122,16 @@ What it shows:
 
 Cautions: the model sees only results. It cannot see injuries, a change of manager, January signings or this season's xG, none of which is in free data known before each match. "Europe" in the notebook means a top-seven finish, which approximates the European places. The forecast is a snapshot of 22 December; the notebook updates it when its `AS_OF` date is changed.
 
+## Predicting single games, and the bookmaker check
+
+The notebook [`man_utd_match_predictor.ipynb`](man_utd_match_predictor.ipynb) uses the same model to predict one game at a time. To test it the way it would be used, it refits the model before every matchday from 2015-16 to now on only the results known that morning ("walk-forward" testing).
+
+- **The next game.** As of 22 December, United v Nott'm Forest on 27 December: win 46%, draw 25%, loss 30%. The most likely scores are 1-1 (12%) and 1-0 (9%); no single score is likely, which is normal in football.
+- **One result changes little.** Adding a win, draw or loss against Forest moves United's chance of beating Sunderland three days later by less than one percentage point, because the model weighs 15 seasons of results and expects strength to carry over.
+- **This season United fell far below the model's game-by-game expectations.** Before each of the 16 games, the model's chances added up to 22.5 expected points; United won 11. It made them more likely to win than lose in 9 games, and they won 2.
+- **Defence is the long-run decline.** Before every league game since 2015-16, the model's rating of United's defence has worsened almost steadily, from conceding 0.56 times as many goals as an average side (November 2017) to 0.85 at the start of this season and 1.00 now. Their attack has risen and fallen with managers (peak 1.55 times average, September 2021; 1.21 now).
+- **The bookmaker is a little better.** On the 4,180 league games of 2015-16 to 2025-26, Bet365's odds (with their margin removed) scored a log loss of 0.960 against the model's 0.973, and picked the right result 54.9% of the time against 53.4%. On United's 418 games: 0.990 against 1.009. Both were well calibrated. Backing every result the model rated more likely than the odds implied lost about 4p per £1 staked, close to the bookmaker's average margin of 4.5%, so the model has no edge over the market. That is the expected result for a model that sees only results; the odds also reflect team news.
+
 ## Working conclusion
 
 The data supports this narrower answer: since 2013 United have produced fewer points per match, scored less often and conceded more often, with sharp swings between good and poor seasons. That is consistent with problems converting resources into a balanced, high-performing side. Since 2017-18, United's xG difference has been below the top-four average in every season, a shortfall worth about 16 points per 38 matches, and their points have often flattered their chances. United have also lost more reported days to injury than the top-four average in every season since 2017-18, but across the league that burden is worth only a point or two a season, so it does not explain the size of the fall. Leadership and recruitment continuity are plausible explanations, but this dataset cannot establish them as causes.
@@ -130,7 +140,7 @@ For 2026-27, the forecast as of 22 December puts United in a relegation fight: m
 
 ## What to add next
 
-The companion notebook [`man_utd_deep_dive.ipynb`](man_utd_deep_dive.ipynb) includes match-level shot data since 2000-01, manager spells, home/away splits, half-time states, bookmaker expectations, and a post-2013 shot-share robustness check with season-cluster uncertainty and a later-season holdout. Its enrichment section (section 16) builds xG, player minutes, transfers and injuries from public sources. The xG and injury results are summarised above; the squad-continuity and transfer results are shown in the notebook. The season forecast is summarised above and comes from [`man_utd_season_forecast.ipynb`](man_utd_season_forecast.ipynb).
+The companion notebook [`man_utd_deep_dive.ipynb`](man_utd_deep_dive.ipynb) includes match-level shot data since 2000-01, manager spells, home/away splits, half-time states, bookmaker expectations, and a post-2013 shot-share robustness check with season-cluster uncertainty and a later-season holdout. Its enrichment section (section 16) builds xG, player minutes, transfers and injuries from public sources. The xG and injury results are summarised above; the squad-continuity and transfer results are shown in the notebook. The season forecast is summarised above and comes from [`man_utd_season_forecast.ipynb`](man_utd_season_forecast.ipynb); the single-game predictions and bookmaker check come from [`man_utd_match_predictor.ipynb`](man_utd_match_predictor.ipynb).
 
 To narrow down causes, the next useful additions are:
 

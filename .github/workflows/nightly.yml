@@ -48,6 +48,12 @@ jobs:
           uv run jupyter nbconvert --to notebook --execute man_utd_season_forecast.ipynb
           --output "$RUNNER_TEMP/man_utd_season_forecast.ipynb" --ExecutePreprocessor.timeout=1200
 
+      - name: Run the Man Utd match predictor notebook
+        working-directory: man_utd
+        run: >
+          uv run jupyter nbconvert --to notebook --execute man_utd_match_predictor.ipynb
+          --output "$RUNNER_TEMP/man_utd_match_predictor.ipynb" --ExecutePreprocessor.timeout=900
+
       - name: Run the title forecast on real data
         run: uv run python league_forecast/premier_league_predictor.py --simulations 2000 --output "$RUNNER_TEMP/forecast.csv"
 

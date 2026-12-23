@@ -72,6 +72,8 @@ United were 20th with 11 points from 16 matches. [`man_utd/man_utd_season_foreca
 - **It depends on which United is real:** at last season's chance quality (xG), relegation falls to about 1%; at this season's scoring and conceding rates, it rises to 73%.
 - **How far to trust it:** on 880 club forecasts from 11 past seasons, the model beat a forecast that knows only the table, and its relegation chances came true about as often as they said. Its points ranges are too narrow, though, so the real range of outcomes is wider than the table shows.
 
+**Single games:** [`man_utd/man_utd_match_predictor.ipynb`](man_utd/man_utd_match_predictor.ipynb) predicts United's next game (as of 22 December: 46% win, 25% draw, 30% loss against Nott'm Forest), updates after each result, and compares the model with Bet365's odds on 4,180 games from 11 past seasons. The bookmaker is a little better (log loss 0.960 against 0.973), and the model cannot beat the odds, as expected for a model that sees only results.
+
 The full write-up, with the cautions, is in [`man_utd/man_utd_findings.md`](man_utd/man_utd_findings.md#where-united-will-finish-in-2026-27-the-forecast). The model sees only results, not injuries, manager changes or January signings; this is educational analysis, not betting advice.
 
 ### Adding another club
