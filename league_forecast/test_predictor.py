@@ -1111,3 +1111,50 @@ def test_simulate_remaining_picks_the_simulation_for_the_model():
         got = plp.simulate_remaining(teams, standings, remaining, forecast, ratings,
                                      path_simulation=path, **kw)
         assert np.allclose(got.expected_final_points, expected.expected_final_points)
+
+
+def test_downloads_retry_a_dropped_connection(monkeypatch):
+    # Regression: football-data.co.uk sometimes closes the connection mid-download, which
+    # used to stop the whole forecast on the first try.
+    import http.client
+    import premier_league_predictor as plp
+    calls, waits = [], []
+
+    def flaky_read_csv(url, **kwargs):
+        calls.append(kwargs["storage_options"]["User-Agent"])
+        if len(calls) < 3:
+            raise http.client.RemoteDisconnected("Remote end closed connection")
+        return pd.DataFrame({"a": [1]})
+
+    monkeypatch.setattr(plp.pd, "read_csv", flaky_read_csv)
+    monkeypatch.setattr(plp.time, "sleep", waits.append)
+    assert plp.read_csv_url("https://example.com/E0.csv").a.tolist() == [1]
+    assert calls == [plp.USER_AGENT] * 3 and "urllib" not in plp.USER_AGENT.lower()
+    assert waits == [5, 10]  # a little longer each time
+
+
+def test_downloads_give_up_after_three_tries_and_at_once_on_404(monkeypatch):
+    import urllib.error
+    import premier_league_predictor as plp
+    monkeypatch.setattr(plp.time, "sleep", lambda seconds: None)
+    calls = []
+
+    def always_down(url, **kwargs):
+        calls.append(url)
+        raise ConnectionResetError("reset")
+
+    monkeypatch.setattr(plp.pd, "read_csv", always_down)
+    with pytest.raises(ConnectionResetError):
+        plp.read_csv_url("https://example.com/E0.csv")
+    assert len(calls) == 3
+
+    calls.clear()
+
+    def missing(url, **kwargs):
+        calls.append(url)
+        raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+
+    monkeypatch.setattr(plp.pd, "read_csv", missing)
+    with pytest.raises(RuntimeError, match="historical season 2030"):
+        plp.download_data(2030, 2031)
+    assert len(calls) == 1

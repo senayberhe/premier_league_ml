@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 from typing import NamedTuple
 from datetime import date, timedelta
 from pathlib import Path
+import time
+import urllib.error
 import warnings
 
 import numpy as np
@@ -62,13 +64,33 @@ def season_code(start_year: int) -> str:
     return f"{start_year % 100:02d}{(start_year + 1) % 100:02d}"
 
 
+# A plain, generic name: some hosts throttle Python's default "Python-urllib" user agent.
+USER_AGENT = "premier-league-analysis/1.0"
+DOWNLOAD_ATTEMPTS = 3
+RETRY_WAIT_SECONDS = 5
+
+
+def read_csv_url(url: str, **kwargs) -> pd.DataFrame:
+    """pd.read_csv for a URL, tried up to DOWNLOAD_ATTEMPTS times. Data sites sometimes drop
+    a connection; waiting a little and trying again usually works. A missing file (HTTP 404)
+    fails at once, because trying again can't fix it."""
+    for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
+        try:
+            return pd.read_csv(url, storage_options={"User-Agent": USER_AGENT}, **kwargs)
+        except Exception as exc:
+            missing = isinstance(exc, urllib.error.HTTPError) and exc.code == 404
+            if missing or attempt == DOWNLOAD_ATTEMPTS:
+                raise
+            time.sleep(RETRY_WAIT_SECONDS * attempt)
+
+
 def download_data(first_season: int, current_season: int):
     """Download match data (internet needed). Times are not used to avoid guesswork."""
     historical = []
     for yr in range(first_season, current_season):
         url = f"{BASE_HISTORY}/{season_code(yr)}/E0.csv"
         try:
-            raw = pd.read_csv(url, low_memory=False)
+            raw = read_csv_url(url, low_memory=False)
         except Exception as exc:
             raise RuntimeError(f"Could not download historical season {yr}: {url}") from exc
         required = {"Date", "HomeTeam", "AwayTeam", "FTHG", "FTAG"}
@@ -86,8 +108,8 @@ def download_data(first_season: int, current_season: int):
     current_url = f"{BASE_CURRENT}/results_{season_code(current_season)}.csv"
     fixture_url = f"{BASE_CURRENT}/fixtures_{season_code(current_season)}.csv"
     try:
-        played = pd.read_csv(current_url)
-        fixtures = pd.read_csv(fixture_url)
+        played = read_csv_url(current_url)
+        fixtures = read_csv_url(fixture_url)
     except Exception as exc:
         raise RuntimeError(f"Could not download current data: {current_url}, {fixture_url}") from exc
     required_current = {"date", "home", "away", "ft_home", "ft_away"}
