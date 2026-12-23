@@ -1090,3 +1090,24 @@ def test_binary_calibration_bins_forecasts_and_counts_outcomes():
     assert table.bin.tolist() == ["0.00-0.05", "0.40-0.60", "0.95-1.00"]
     assert table.forecasts.tolist() == [2, 2, 1]
     assert np.allclose(table.observed, [0, 0.5, 1])
+
+
+def test_simulate_remaining_picks_the_simulation_for_the_model():
+    import premier_league_predictor as plp
+    teams, standings, remaining, models, ratings, completed = _path_inputs()
+    X = pd.DataFrame([ratings.features(r.home, r.away) for r in remaining.itertuples()])
+    lh, la = predict_goals(models, X)
+    probs = result_probabilities(lh, la)
+    kw = dict(n_sims=300, seed=5, played=completed)
+    cases = [
+        (plp.RemainingForecast(lh, la, 0.0, models), True,
+         plp.simulate_league_path(teams, standings, remaining, models, ratings, **kw)),
+        (plp.RemainingForecast(lh, la, 0.0, models), False,
+         plp.simulate_league(teams, standings, remaining, lh, la, **kw)),
+        (plp.RemainingForecast(lh, la, 0.0, None, probs), True,
+         plp.simulate_league_outcomes(teams, standings, remaining, probs, lh, la, **kw)),
+    ]
+    for forecast, path, expected in cases:
+        got = plp.simulate_remaining(teams, standings, remaining, forecast, ratings,
+                                     path_simulation=path, **kw)
+        assert np.allclose(got.expected_final_points, expected.expected_final_points)

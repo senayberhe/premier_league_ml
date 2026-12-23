@@ -1555,6 +1555,25 @@ def summarize_simulations(teams: list[str], standings: pd.DataFrame, future: pd.
     return output
 
 
+def simulate_remaining(teams: list[str], standings: pd.DataFrame, future: pd.DataFrame,
+                       forecast: RemainingForecast, ratings: "LiveRatings", n_sims: int = 10000,
+                       seed: int = 42, played: pd.DataFrame | None = None,
+                       path_simulation: bool = True) -> pd.DataFrame:
+    """Simulate the rest of the season the way the fitted model calls for: with ratings that
+    update after every simulated match (glm with path_simulation), from a classifier's
+    home/draw/away probabilities, or from fixed expected goals (everything else)."""
+    # With no fixtures left (a completed season) the simulation just reports the champion.
+    if path_simulation and forecast.models is not None and len(future):
+        return simulate_league_path(teams, standings, future, forecast.models, ratings,
+                                    n_sims=n_sims, seed=seed, played=played, rho=forecast.rho)
+    if forecast.probs is not None:
+        return simulate_league_outcomes(teams, standings, future, forecast.probs, forecast.lh,
+                                        forecast.la, n_sims=n_sims, seed=seed, played=played,
+                                        rho=forecast.rho)
+    return simulate_league(teams, standings, future, forecast.lh, forecast.la, n_sims=n_sims,
+                           seed=seed, played=played, rho=forecast.rho)
+
+
 def check_shots_available(current_played: pd.DataFrame, settings: ModelSettings) -> None:
     """Warn if a shots model would see no shots for this season: its shot form would then
     sit at the prior for every club, which the model never saw for a whole season."""
@@ -1608,16 +1627,10 @@ def run(as_of: str, simulations: int, first_season: int, current_season: int,
     if deductions:
         print(f"Points deductions applied: {deductions}")
     standings = current_standings(current_played, teams, deductions)
-    # With no fixtures left (a completed season) the simulation just reports the champion.
-    if path_simulation and models is not None and len(future):
-        summary = simulate_league_path(teams, standings, future, models, ratings,
-                                       n_sims=simulations, played=current_played, rho=rho)
-    elif outcome_probs is not None:
-        summary = simulate_league_outcomes(teams, standings, future, outcome_probs, lh, la,
-                                           n_sims=simulations, played=current_played, rho=rho)
-    else:
-        summary = simulate_league(teams, standings, future, lh, la, n_sims=simulations,
-                                  played=current_played, rho=rho)
+    summary = simulate_remaining(teams, standings, future,
+                                 RemainingForecast(lh, la, rho, models, outcome_probs), ratings,
+                                 n_sims=simulations, played=current_played,
+                                 path_simulation=path_simulation)
     print(f"\nCHAMPIONSHIP PROJECTIONS AS OF {cutoff.date()}")
     print(f"Completed matches: {len(current_played)}, remaining fixtures: {len(future)}")
     show = summary.copy()
