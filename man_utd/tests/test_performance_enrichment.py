@@ -312,3 +312,35 @@ def test_injury_figures_in_findings_match_the_real_data():
                                 2022: 1082, 2023: 1929, 2024: 1626, 2025: 1029}
     assert (united > median).all() and (united > top_four).all()
     assert united.sum() == 12483 and round(top_four.sum(), -2) == 9700
+
+
+def test_xg_figures_in_findings_match_the_real_data():
+    """The xG numbers quoted in man_utd_findings.md, rebuilt from the real files."""
+    path = pe.ENRICHMENT_DIR / "xg_team_matches.csv"
+    if not path.exists():
+        pytest.skip("xg_team_matches.csv not built yet; run performance_enrichment.py first")
+    import match_analysis as ma
+    try:
+        matches = ma.load_matches(first=2017, current=None)
+    except RuntimeError:
+        pytest.skip("match data not cached and could not be downloaded")
+    tables = ma.season_table(ma.team_matches(matches))
+    xg = pe.summarize_xg(pd.read_csv(path)).merge(
+        tables[["season", "team", "position", "ppg", "ga", "played"]], on=["season", "team"])
+    assert len(xg) == 180
+    top_four = xg[xg.position <= 4].groupby("season")[["xg_for_pg", "xg_against_pg",
+                                                         "xg_diff_pg"]].mean()
+    united = xg[xg.team == ma.UNITED].set_index("season")
+
+    assert (united.xg_for_pg < top_four.xg_for_pg).sum() == 8
+    assert (united.xg_against_pg > top_four.xg_against_pg).sum() == 8
+    assert (united.xg_diff_pg < top_four.xg_diff_pg).all()
+    assert round(united.xg_diff_pg.mean(), 2) == 0.31 and round(top_four.xg_diff_pg.mean(), 2) == 0.96
+    slope, intercept = np.polyfit(xg.xg_diff_pg, xg.ppg, 1)
+    assert round(xg.xg_diff_pg.corr(xg.ppg), 2) == 0.91 and round(slope, 2) == 0.66
+    gap = (top_four.xg_diff_pg.mean() - united.xg_diff_pg.mean()) * slope * 38
+    assert round(gap) == 16
+    beat_line = united.ppg > slope * united.xg_diff_pg + intercept
+    assert beat_line.sum() == 7
+    conceded_vs_xg = (united.ga - united.xg_against_pg * united.played).sum()
+    assert round(conceded_vs_xg) == -45

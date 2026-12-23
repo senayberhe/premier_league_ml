@@ -47,6 +47,34 @@ Competition from other clubs affects finishing position, so rank by itself can e
 
 The 2005 leveraged takeover and later changes in football control are part of the club's institutional history. But blaming ownership alone would go beyond this performance dataset. To test that claim, we need year-by-year debt and interest, football operating investment, wage spending, transfer spending and sales, and comparable data for rival clubs. The available evidence shows a governance context and substantial squad accounting costs; it does not establish a one-variable explanation.
 
+## Chances created and allowed (xG), 2017-18 to 2025-26
+
+Expected goals (xG) score every shot by how often a shot like it is scored, so a team's xG shows how many good chances it made and allowed, whether or not they went in. These figures are Understat's published match xG (via the xgtables.io archive), which starts in 2017-18. The comparison is with that season's top four.
+
+| Season | United xG for / game | Top-four avg | United xG against / game | Top-four avg | United xG difference rank | United finish |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2017-18 | 1.55 | 1.95 | 1.15 | 0.92 | 6 | 2nd |
+| 2018-19 | 1.81 | 1.97 | 1.38 | 0.94 | 4 | 6th |
+| 2019-20 | 1.74 | 2.10 | 1.00 | 1.02 | 4 | 3rd |
+| 2020-21 | 1.66 | 1.85 | 1.10 | 0.99 | 4 | 2nd |
+| 2021-22 | 1.51 | 2.13 | 1.50 | 0.90 | 10 | 6th |
+| 2022-23 | 1.89 | 2.04 | 1.32 | 1.13 | 6 | 3rd |
+| 2023-24 | 1.59 | 2.21 | 1.97 | 1.19 | 15 | 8th |
+| 2024-25 | 1.50 | 2.06 | 1.60 | 1.25 | 14 | 15th |
+| 2025-26 | 1.90 | 1.88 | 1.32 | 1.23 | 3 | 3rd |
+
+What it shows:
+
+- **United's chance balance was below top-four level in all nine seasons.** They created fewer chances than the top-four average in eight seasons (2025-26 was level) and allowed more in eight (2019-20 was the exception). On average United's xG difference was +0.31 a game, against +0.96 for the top four.
+- **That gap is about the size of a title-challenge gap.** Across all 180 club-seasons, xG difference tracks points closely (correlation 0.91), and each extra 1.0 xG a game goes with about 0.66 points a game. On that line, United's shortfall against the top four is worth about 16 points per 38 matches.
+- **Results often flattered the chances.** United took more points than their xG difference predicts in seven of nine seasons. The extremes were 2017-18 (about 18 points more, finishing second with the sixth-best chance balance) and 2023-24 (about 17 points more: they finished eighth while allowing nearly 2 xG a game, the 15th-best balance in the league). Most of that came from goalkeeping and defending at the last moment: United conceded about 45 fewer goals than their xG against over the nine seasons, including about 16 fewer in 2017-18 and 17 fewer in 2023-24. The attack did the opposite and scored about 19 fewer than its xG.
+- **2024-25 was the year the luck ran out.** United's chance balance was 14th-best, and they finished 15th, about 8 points below what their xG difference predicts.
+- **2025-26 was the closest United came to top-four chance quality**, at +0.58 a game against +0.65, which fits the third-place finish.
+
+Chance balance is the steadier signal. Across the league, a club's xG difference in one season correlates 0.75 with the next, while finishing above or below xG correlates only 0.38. That is why the table above is a better guide to United's level than their points in any single season: in 2023-24 the points hid a side that was being out-created by most of the league.
+
+Cautions: xG is a model of chance quality, not a measurement, and different providers' models disagree at the margin. The points-per-xG line is fitted on the same nine seasons it describes. And xG partly reflects game state, since teams that are ahead often sit back and concede more chances.
+
 ## Injuries, 2017-18 to 2025-26
 
 The enrichment step now builds a reported injury history for every Premier League club from Transfermarkt records (see the README for how players are matched to clubs). For each club-season it adds up the days that league players were recorded as injured. About 8% of player-seasons cannot be matched safely, so every total is a lower bound, and a spell counts in full in the season it started.
@@ -73,15 +101,15 @@ So injuries are a real and repeated burden for United, but this data does not ma
 
 ## Working conclusion
 
-The data supports this narrower answer: since 2013 United have produced fewer points per match, scored less often and conceded more often, with sharp swings between good and poor seasons. That is consistent with problems converting resources into a balanced, high-performing side. United have also lost more reported days to injury than the top-four average in every season since 2017-18, but across the league that burden is worth only a point or two a season, so it does not explain the size of the fall. Leadership and recruitment continuity are plausible explanations, but this dataset cannot establish them as causes.
+The data supports this narrower answer: since 2013 United have produced fewer points per match, scored less often and conceded more often, with sharp swings between good and poor seasons. That is consistent with problems converting resources into a balanced, high-performing side. Since 2017-18, United's xG difference has been below the top-four average in every season, a shortfall worth about 16 points per 38 matches, and their points have often flattered their chances. United have also lost more reported days to injury than the top-four average in every season since 2017-18, but across the league that burden is worth only a point or two a season, so it does not explain the size of the fall. Leadership and recruitment continuity are plausible explanations, but this dataset cannot establish them as causes.
 
 ## What to add next
 
-The companion notebook [`man_utd_deep_dive.ipynb`](man_utd_deep_dive.ipynb) includes match-level shot data since 2000-01, manager spells, home/away splits, half-time states, bookmaker expectations, and a post-2013 shot-share robustness check with season-cluster uncertainty and a later-season holdout. Its enrichment section (section 16) builds xG, player minutes, transfers and injuries from public sources. The injury results are summarised above; the xG, squad-continuity and transfer results are shown in the notebook.
+The companion notebook [`man_utd_deep_dive.ipynb`](man_utd_deep_dive.ipynb) includes match-level shot data since 2000-01, manager spells, home/away splits, half-time states, bookmaker expectations, and a post-2013 shot-share robustness check with season-cluster uncertainty and a later-season holdout. Its enrichment section (section 16) builds xG, player minutes, transfers and injuries from public sources. The xG and injury results are summarised above; the squad-continuity and transfer results are shown in the notebook.
 
 To narrow down causes, the next useful additions are:
 
-1. Shot-level expected goals and chance locations, where consistent historical coverage exists.
+1. Shot-level expected goals and chance locations, to see which kinds of chances United create and allow; the xG above is per match only and starts in 2017-18.
 2. Transfer fees and sales, wages, player age, minutes, and squad continuity; compare a broader set of clubs and multiple rebuilds.
 3. Player importance for injuries (for example minutes or market value of the injured player), substitutions, and tactical indicators by match.
 4. Models that account for opponent strength, season effects, and small samples, with uncertainty intervals and time-based validation. The folder has a normalized input schema and aggregation functions for these sources.
@@ -94,6 +122,7 @@ These additions would help distinguish recruitment, tactical fit, injuries, chan
 - Earlier tables can be cross-checked against the [Premier League handbook tables](https://resources.premierleague.pulselive.com/premierleague/document/2025/07/24/99839920-d274-42aa-a2ac-e5612b4f6c61/PL_Handbook_25-26_Digital_24.07.pdf).
 - The Premier League confirms the 2024-25 15th-place finish and 42 points in its [season review](https://www.premierleague.com/en/news/4322001), and United's 2025-26 3rd-place finish and 71 points in its [2025-26 standings](https://www.premierleague.com/en/news/4491977/form-guide-and-upcoming-fixtures-in-2025-26-title-race-for-arsenal-aston-villa-chelsea-manchester-city).
 - The in-progress 2026-27 snapshot (16 matches, 11 points, 20th) uses results through 21 December 2026 and is shown on the [Premier League fixtures page](https://www.premierleague.com/en/clubs/1/fixtures).
+- xG comes from Understat's published match figures, via the [xgtables.io archive](https://www.xgtables.io/understat-data/).
 - Injury records come from Transfermarkt injury histories published in [salimt/football-datasets](https://github.com/salimt/football-datasets), matched to clubs with player minutes from the [xgtables.io archive of Understat data](https://www.xgtables.io/understat-data/).
 - Leadership and player-registration accounting context comes from United's [2025 SEC annual filing](https://www.sec.gov/Archives/edgar/data/1549107/000110465925091251/manu-20250630x20f.htm) and [December 2025 interim filing](https://www.sec.gov/Archives/edgar/data/1549107/000110465926020486/manu-20251231xex99d1.htm).
 
