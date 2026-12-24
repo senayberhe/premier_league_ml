@@ -96,7 +96,7 @@ uv run jupyter nbconvert --to notebook --execute --inplace man_utd/man_utd_seaso
 
 The saved forecast uses results through 22 December 2026. United had 11 points from 16 matches and were 20th. The main model forecasts about 40 final points, with 16th the most likely finish and a 21% relegation chance. Across five models, relegation chances range from 21% to 37%.
 
-An 8th-place finish is possible but very unlikely in the main model: exactly 8th appears in about 0.4% of 10,000 simulations; a top-eight finish is about 0.6%. In the 10,000 runs, exactly 8th occurs 42 times (0.4%) and the top-eight chance is 0.6%. Those 8th-place runs have a median of 55 points (middle 80%: 53–57), requiring about 1.9–2.1 points per game from here. These are model outputs, not promises.
+An 8th-place finish is possible but very unlikely in the main model: exactly 8th appears in about 0.4% of 10,000 simulations; a top-eight finish is about 0.6%. Those 8th-place runs have a median of 55 points (middle 80%: 53–57), requiring about 1.9–2.1 points per game from here. These are model outputs, not promises.
 
 ### Data coverage and cautions
 
