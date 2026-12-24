@@ -101,7 +101,7 @@ So injuries are a real and repeated burden for United, but this data does not ma
 
 ## Where United will finish in 2026-27: the forecast
 
-The notebook [`man_utd_season_forecast.ipynb`](man_utd_season_forecast.ipynb) predicts the end of the current season from results up to 22 December 2026, when United were 20th with 11 points from 16 matches. It learns every club's attack and defence strength from Premier League results since 2010-11 (the hierarchical model, the best in the [league forecast](../league_forecast/README.md)'s model comparison), then plays the 22 remaining matchweeks 10,000 times.
+The notebook [`man_utd_season_forecast.ipynb`](man_utd_season_forecast.ipynb) predicts the end of the current season from results up to 22 December 2026, when United were 20th with 11 points from 16 matches. It learns every club's attack and defence strength from Premier League results since 2010-11 (the hierarchical model, the best in the [model comparison in the repository README](../README.md#model-comparison-and-limits)), then plays the 22 remaining matchweeks 10,000 times.
 
 | Outcome | Forecast |
 | --- | ---: |

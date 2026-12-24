@@ -1,6 +1,6 @@
 """Optional season-level enrichment metrics for the Manchester United review.
 
-Inputs are provider exports normalized to the schemas documented in README.md.
+Inputs are provider exports normalized to the schemas documented in the repository README.
 This module does not assign a single universal meaning to xG or injury records.
 """
 from __future__ import annotations

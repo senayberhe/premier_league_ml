@@ -1,139 +1,156 @@
-# Premier League analysis — Python & Machine Learning
+# Premier League analysis — Python & machine learning
 
-An educational project in two parts, each in its own folder with its own README:
+This repository contains two related analyses:
 
-- **[`league_forecast/`](league_forecast/README.md):** Premier League title probabilities for all 20 clubs, from time-safe Elo and form features, goal models and Monte Carlo simulations of the rest of the season.
-- **[`man_utd/`](man_utd/README.md):** why Manchester United have fallen since Ferguson and what would get them back, from season tables, match statistics, xG, injuries and transfers; and where they will finish this season, using the league forecast.
+- **League forecast:** forecasts match results and simulates final Premier League tables for all clubs.
+- **Manchester United:** reviews United's record since 1992-93, investigates performance patterns, and forecasts the club's 2026-27 finish and next match.
 
-## What's in this repository
+The league forecast uses results only. The United analysis also includes shots, xG, player minutes, transfers and reported injury records where available. Read [the United findings](man_utd/man_utd_findings.md) for the written analysis and its cautions.
 
-| Folder or file | What it is |
+## Repository map
+
+| Path | Contents |
 | --- | --- |
-| `league_forecast/` | The title forecast: pipeline, offline demo, lesson notebook and tests, with its own [README](league_forecast/README.md). |
-| `man_utd/` | The Manchester United analysis, with its own [README](man_utd/README.md): deep-dive notebook, findings, code, tests, charts and data. |
-| `Dockerfile` | One image that runs the tests, the forecast, the Man Utd scripts or Jupyter (see [Docker](#docker)). |
-| `.github/workflows/` | CI: tests and the Docker image on every push, the image published from `main`, and a nightly live-data check (see [CI/CD](#cicd)). |
+| `league_forecast/` | Forecasting code, synthetic offline demo, lesson notebook and tests. |
+| `man_utd/` | United findings, three notebooks, analysis code, tests, charts and season data. |
+| `Dockerfile` | Reproducible image for tests, forecasts and notebooks. |
+| `.github/workflows/` | Continuous integration, image publishing and nightly live-data checks. |
 
-## Quick start (Mac, Windows, Linux)
+## Setup and quick start
 
-This project uses [uv](https://docs.astral.sh/uv/getting-started/installation/). Packages are listed in `pyproject.toml` and their exact versions are pinned in `uv.lock`.
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then run:
 
 ```bash
-uv sync                        # create .venv and install the exact locked versions
+uv sync
 uv run pytest -q
 uv run python league_forecast/synthetic_demo.py
 ```
 
-For the other commands in this README, either put `uv run` in front of them as shown, or activate the environment first (`source .venv/bin/activate` on macOS / Linux, `.venv\Scripts\Activate.ps1` on Windows PowerShell).
+The demo uses fictional teams and scores. Its probabilities are not Premier League predictions. The first run of the real-data commands needs internet access to download public provider files.
 
-The last line runs the forecast's offline demo on 20 fictional clubs; its probabilities **are not** real predictions.
+## League forecast
 
-### Sharing the project
-
-Someone you share this with needs only [uv](https://docs.astral.sh/uv/getting-started/installation/) and an internet connection for the first run. `uv sync` installs the right Python (3.12) and the exact package versions, and every data file is downloaded and checked on first use: the match results, and for the Man Utd notebook the xG, player minutes, transfers and injuries. On a fresh copy with no data, all tests pass (the two that check figures quoted in `man_utd/man_utd_findings.md` are skipped until the Man Utd data is built), and the scripts and all three notebooks run without errors.
-
-Share it through GitHub (add them as a collaborator on the private repository) or as a zip made from git, which contains only tracked files:
+### Run the real forecast
 
 ```bash
-git archive --format=zip -o premier_league_ml.zip main
+uv run python league_forecast/premier_league_predictor.py \
+  --as-of YYYY-MM-DD --simulations 10000 --output champion_probabilities.csv
 ```
 
-Do not zip the project folder itself. It also holds `.venv/` (hundreds of MB, and specific to your computer) and the downloaded provider data in `man_utd/data/cache/` and `man_utd/data/enrichment/`, which is kept out of git because it belongs to the providers.
+The forecast defaults to the hierarchical attack/defence model. `--as-of` is the last fully completed football date; it defaults to yesterday. The command downloads and validates completed results and the remaining fixture schedule, runs a rolling-origin backtest, simulates the rest of the season, and reports each club's title probability, expected points and finishing position. The CSV also includes top-four, top-half and relegation probabilities.
 
-To add a package, use `uv add <name>` (or `uv add --dev <name>` for development tools such as pytest) rather than editing `pyproject.toml` by hand.
+Useful options:
 
-## The two analyses
+- `--model` selects another model; `--compare-models` runs the model comparison.
+- `--first-season` and `--current-season` set the training range and target season.
+- `--backtest-seasons`, `--origin-matchweeks` and `--backtest-simulations` control the rolling-origin backtest.
+- `--output` writes the forecast table to a CSV file.
 
-**League title forecast:** everything about it, including the real-data command, the model comparison and its limits, is in [`league_forecast/README.md`](league_forecast/README.md). With internet:
+### Model comparison and limits
 
-```bash
-uv run python league_forecast/premier_league_predictor.py --simulations 10000
-```
+The hierarchical model is the default because it scored best overall in the rolling-origin evaluation across 2021/22–2025/26. It uses each club's season-specific attacking and defensive strengths, with partial pooling toward the prior season. Match forecasts are generated from Poisson goal models, and the remaining fixtures are simulated to produce final tables.
 
-**Manchester United:** a season-by-season look comparing Ferguson's era (through 2012-13) with the seasons since, a deep-dive notebook on the causes, and a notebook forecasting where United finish in 2026-27. See [`man_utd/README.md`](man_utd/README.md). Quick start:
+| Model | Match log loss | Match Brier | Title Brier | Probability given to actual champion |
+| --- | ---: | ---: | ---: | ---: |
+| Hierarchical (default) | **0.988** | **0.589** | **0.297** | **65%** |
+| GLM, path simulation | 0.992 | 0.592 | 0.446 | 51% |
+| Logistic | 0.992 | 0.592 | 0.463 | 55% |
+| CatBoost | 0.998 | 0.596 | 0.477 | 53% |
+| XGBoost | 1.000 | 0.596 | 0.462 | 55% |
+| Table-only baseline | 1.067 | 0.645 | 0.643 | 35% |
+
+These scores are backtest results, not guarantees. The title sample is only five champions, so title scores are noisy. Simulations reduce sampling noise but do not remove model or data uncertainty. The model does not know injuries, lineups, manager changes, cup and European matches, weather or betting odds. Results and fixtures come from public feeds that can contain spelling or scheduling differences, so check an important forecast against an official source.
+
+The fully offline lesson is [`league_forecast/Premier_League_ML_Lesson.ipynb`](league_forecast/Premier_League_ML_Lesson.ipynb). It uses the synthetic demo data.
+
+## Manchester United analysis
+
+### Files and commands
+
+- [Findings](man_utd/man_utd_findings.md): the historical record, xG and injury analysis, current-season forecast and limitations.
+- [Deep dive notebook](man_utd/man_utd_deep_dive.ipynb): match statistics since 2000-01, shot-share robustness checks and optional xG, player-minute, transfer and injury analyses.
+- [Season forecast notebook](man_utd/man_utd_season_forecast.ipynb): final-place and relegation simulations, required points and wins, what-if scenarios and backtests.
+- [Next-match notebook](man_utd/man_utd_match_predictor.ipynb): United's match probabilities and comparison with bookmaker prices. In its backtest on 4,180 past matches, Bet365 was slightly better than this results-only model (log loss 0.960 vs. 0.973).
+- `analysis/`: scripts for the season record, match statistics, data enrichment, forecasts and match predictions.
+- `tests/`: offline tests; `images/`: saved notebook charts.
+
+Run the season-record analysis:
 
 ```bash
 uv run python man_utd/analysis/man_utd_analysis.py
 ```
 
-#### Where United will finish in 2026-27 (forecast as of 22 December 2026)
+Build the optional public enrichment files:
 
-United were 20th with 11 points from 16 matches. [`man_utd/man_utd_season_forecast.ipynb`](man_utd/man_utd_season_forecast.ipynb) plays the remaining 22 matches 10,000 times with the league forecast's best model (the hierarchical attack/defence model):
+```bash
+uv run python man_utd/analysis/performance_enrichment.py
+```
 
-| Outcome | Forecast |
-| --- | ---: |
-| Expected final points | 40 (90% of simulated seasons: 30 to 50) |
-| Most likely finish | 16th |
-| Relegated | 21% (21-37% across five models) |
-| Top-half finish | 3% |
-| Points that make United 90% safe | 38, or 8 wins from the last 22 |
+To refresh the notebooks, open them in VS Code or Jupyter and choose **Run All**. From the project folder, for example:
 
-- **History is gloomier than the model:** 27 of the 37 clubs with 11 points or fewer after 16 matches since 2000-01 were relegated. The model still credits United with the strength that took them to third last season.
-- **It depends on which United is real:** at last season's chance quality (xG), relegation falls to about 1%; at this season's scoring and conceding rates, it rises to 73%.
-- **How far to trust it:** on 880 club forecasts from 11 past seasons, the model beat a forecast that knows only the table, and its relegation chances came true about as often as they said. Its points ranges are too narrow, though, so the real range of outcomes is wider than the table shows.
+```bash
+uv run jupyter nbconvert --to notebook --execute --inplace man_utd/man_utd_season_forecast.ipynb
+```
 
-**Single games:** [`man_utd/man_utd_match_predictor.ipynb`](man_utd/man_utd_match_predictor.ipynb) predicts United's next game (as of 22 December: 46% win, 25% draw, 30% loss against Nott'm Forest), updates after each result, and compares the model with Bet365's odds on 4,180 games from 11 past seasons. The bookmaker is a little better (log loss 0.960 against 0.973), and the model cannot beat the odds, as expected for a model that sees only results.
+### Current season forecast
 
-The full write-up, with the cautions, is in [`man_utd/man_utd_findings.md`](man_utd/man_utd_findings.md#where-united-will-finish-in-2026-27-the-forecast). The model sees only results, not injuries, manager changes or January signings; this is educational analysis, not betting advice.
+The saved forecast uses results through 22 December 2026. United had 11 points from 16 matches and were 20th. The main model forecasts about 40 final points, with 16th the most likely finish and a 21% relegation chance. Across five models, relegation chances range from 21% to 37%.
 
-### Adding another club
+An 8th-place finish is possible but very unlikely in the main model: exactly 8th appears in about 0.4% of 10,000 simulations; a top-eight finish is about 0.6%. In the 10,000 runs, exactly 8th occurs 42 times (0.4%) and the top-eight chance is 0.6%. Those 8th-place runs have a median of 55 points (middle 80%: 53–57), requiring about 1.9–2.1 points per game from here. These are model outputs, not promises.
 
-To study another club, give it its own folder next to `man_utd/` (for example `arsenal/`) with the same layout: `analysis/`, `tests/`, `images/`, `data/`, a README and a notebook. Two things can be reused rather than rebuilt:
+### Data coverage and cautions
 
-- `league_forecast/` already covers all 20 clubs: its output lists every club's title probability, expected points and finishing position.
-- `man_utd/analysis/match_analysis.py` downloads and checks every Premier League match since 2000-01 for all clubs. The United-specific parts are the `UNITED` name, the `MANAGERS` dates and the helpers built on them (`manager_on`, `united_matches`, `manager_table`); the rest works for any club.
+- Season results cover 1992-93 through 2025-26. Match-level shots, shots on target and half-time scores begin in 2000-01; bookmaker odds are available from 2002-03.
+- The current-season results come from [open-matchday](https://github.com/oladeeayo/open-matchday). Completed match data comes from [football-data.co.uk](https://www.football-data.co.uk/).
+- Understat xG and player minutes, via the [xgtables archive](https://www.xgtables.io/understat-data/), cover completed seasons from 2017-18 through 2025-26. xG is provider-model dependent and is not comparable to the earlier shot-only history.
+- Transfer fees are from a Transfermarkt-derived public file and stop at 2022-23, so United's more recent recruitment is not covered. Fees are incomplete nominal euro estimates; loans are excluded and totals are not adjusted for inflation.
+- Injury histories are incomplete and reported days are lower-bound indicators. Dated overlapping spells for the same player are counted once. Reported missed-match totals can include other competitions and are not deduplicated to Premier League matches.
+- The opponent top-six comparison is retrospective, based on final season positions. The shot-share bootstrap resamples seasons, not clubs. These analyses describe associations and benchmarks; they do not establish causes.
+
+The downloaded provider data lives in `man_utd/data/cache/` and `man_utd/data/enrichment/`, which are excluded from git. The repository includes United's season table but does not include the downloaded match or enrichment files. Credit providers when publishing analysis based on their data.
 
 ## Testing
+
+Run all tests offline:
 
 ```bash
 uv run pytest -q
 ```
 
-All tests run offline, in about 20 seconds.
-
-- `league_forecast/test_predictor.py` checks the forecast; see [`league_forecast/README.md`](league_forecast/README.md#testing).
-- `man_utd/tests/` holds the Manchester United tests; see [`man_utd/README.md`](man_utd/README.md#testing).
-
-The real downloads and data sources are checked once a day by the nightly CI job, not by these tests.
+The United tests check the findings against the season and enrichment data when those files are available. If the files have not been built and a source is offline, the corresponding live-data checks skip; nightly CI requires the data and fails if source-backed numbers no longer match.
 
 ## Docker
 
-The image holds the exact locked packages and the code, but no downloaded data: that goes into named volumes, so it survives between runs and is never inside an image you share. Start Docker Desktop, then from the project folder:
+Build the image and run the tests:
 
 ```bash
 docker build -t premier-league-ml .
-
-# The tests (the default command)
 docker run --rm premier-league-ml
+```
 
-# The real title forecast; the CSV appears in ./output on your computer
-mkdir -p output   # create it yourself, so it belongs to you and not to Docker
+To save a real forecast CSV on the host:
+
+```bash
+mkdir -p output
 docker run --rm -v "$PWD/output:/app/output" premier-league-ml \
   python league_forecast/premier_league_predictor.py --output output/champion_probabilities.csv
+```
 
-# Build the Man Utd data (xG, minutes, transfers, injuries) into volumes
-docker run --rm -v plml-cache:/app/man_utd/data/cache -v plml-enrichment:/app/man_utd/data/enrichment \
-  premier-league-ml sh -c "cd man_utd && python analysis/performance_enrichment.py"
+For Jupyter, mount volumes for downloaded United data so it persists between containers:
 
-# Jupyter for the notebooks: open the http://127.0.0.1:8888/lab?token=... link it prints
+```bash
 docker run --rm -p 127.0.0.1:8888:8888 \
-  -v plml-cache:/app/man_utd/data/cache -v plml-enrichment:/app/man_utd/data/enrichment \
+  -v plml-cache:/app/man_utd/data/cache \
+  -v plml-enrichment:/app/man_utd/data/enrichment \
   premier-league-ml jupyter lab --ip=0.0.0.0 --no-browser
 ```
 
-Jupyter asks for the token in that link, and `127.0.0.1` keeps it reachable from your own computer only. Changes you make to notebooks inside the container are lost when it stops; to keep them, add `-v "$PWD:/app"` so the container works on your project folder directly. The image is about 1.9 GB, mostly CatBoost, XGBoost, SciPy and Jupyter, and the first build takes several minutes.
-
-To use the image CI publishes instead of building your own, log in once with a GitHub token that has the `read:packages` scope (`docker login ghcr.io -u <your GitHub username>`), then `docker pull ghcr.io/senayberhe/premier_league_ml:latest` and use that name in place of `premier-league-ml`. It is private, like the repository.
+The image includes code and locked packages, not provider data. To keep notebook edits made inside the container, mount the project folder at `/app` as well.
 
 ## CI/CD
 
-GitHub Actions runs two workflows (in `.github/workflows/`):
+GitHub Actions runs tests and builds the Docker image on pushes. The image is published from `main`. A nightly job downloads the live data, builds the United enrichment files, runs the United notebooks and checks the source-backed figures. The workflows are in `.github/workflows/`.
 
-- **CI, on every push to any branch:** the tests with `uv`, then the Docker image is built and the tests run inside it with networking switched off, which proves they need no internet. It also checks that no downloaded provider data is in the image. On `main`, once all of that passes, the image is published to `ghcr.io/senayberhe/premier_league_ml` with the tags `latest` and the commit (`sha-…`), for both Intel and Apple Silicon.
-- **Nightly live-data check, 05:17 UTC:** downloads all data from scratch, builds the four Man Utd files, runs both Man Utd notebooks and the real forecast, then runs every test with `REQUIRE_LIVE_DATA=1`, so the checks of the figures quoted in `man_utd/man_utd_findings.md` fail instead of skipping when data is missing. A broken source or an out-of-date number shows up here within a day. It can also be started by hand from the repository's **Actions** tab.
+## Data use
 
-Each action is pinned to an exact commit, so a moved tag can't change what runs. On a private repository these jobs use GitHub Actions minutes from your plan; expect a few minutes per push (more when the image is published from `main`) and a few minutes per night.
-
-## Data
-
-Data copyright remains with its providers. This repository does not include downloaded match data; the code downloads it when it runs. The only data file included is the Manchester United season table in `man_utd/data/`. Each folder's README lists its sources. This project is intended for educational analysis, not gambling advice.
+Data copyright remains with its providers. This repository is for educational analysis, not gambling advice.
