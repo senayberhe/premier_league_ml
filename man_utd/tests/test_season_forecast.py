@@ -88,7 +88,7 @@ def test_scale_team_rates_rejects_bad_targets():
 
 
 def skip_without_live_data(reason):
-    """Skip a real-data check, unless REQUIRE_LIVE_DATA is set (as in the nightly CI job)."""
+    """Skip a real-data check, unless REQUIRE_LIVE_DATA is set (as in the live-data CI job)."""
     import os
     if os.environ.get("REQUIRE_LIVE_DATA"):
         pytest.fail(reason)

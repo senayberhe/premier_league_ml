@@ -1,12 +1,13 @@
-# Once a day: download the real data from scratch, rebuild the Man Utd inputs,
-# run the two Man Utd notebooks and the forecast, and check the numbers quoted in
-# man_utd_findings.md. A broken data source or a stale figure fails this job
-# without slowing down normal pushes. Nothing downloaded is kept or published.
-name: Nightly live-data check
+# Twice a week, after the weekend and midweek matches: download the real data from
+# scratch, rebuild the Man Utd inputs, run the two Man Utd notebooks and the forecast,
+# and check the numbers quoted in man_utd_findings.md. A broken data source or a stale
+# figure fails this job without slowing down normal pushes. Nothing downloaded is kept
+# or published.
+name: Live-data check
 
 on:
   schedule:
-    - cron: "17 5 * * *" # 05:17 UTC every day
+    - cron: "17 5 * * 1,4" # 05:17 UTC on Mondays and Thursdays
   workflow_dispatch:
 
 permissions:

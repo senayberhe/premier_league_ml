@@ -122,7 +122,7 @@ def test_with_result_adds_one_game_and_refuses_duplicates():
 
 
 def skip_without_live_data(reason):
-    """Skip a real-data check, unless REQUIRE_LIVE_DATA is set (as in the nightly CI job)."""
+    """Skip a real-data check, unless REQUIRE_LIVE_DATA is set (as in the live-data CI job)."""
     if os.environ.get("REQUIRE_LIVE_DATA"):
         pytest.fail(reason)
     pytest.skip(reason)

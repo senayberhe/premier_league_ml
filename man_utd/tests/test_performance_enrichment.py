@@ -318,7 +318,7 @@ def test_injuries_wait_for_player_minutes(monkeypatch, tmp_path):
 
 
 def skip_without_live_data(reason):
-    """Skip a real-data check, unless REQUIRE_LIVE_DATA is set (as in the nightly CI job),
+    """Skip a real-data check, unless REQUIRE_LIVE_DATA is set (as in the live-data CI job),
     where missing data means a source broke and must fail loudly."""
     if os.environ.get("REQUIRE_LIVE_DATA"):
         pytest.fail(reason)
