@@ -57,7 +57,7 @@ flowchart LR
 | --- | --- |
 | `src/league_forecast/` | League models, simulation and synthetic demo |
 | `src/man_utd/` | Reusable United analysis and forecast code |
-| `notebooks/` | The lesson and the four United notebooks |
+| `notebooks/` | The lesson and the five United notebooks |
 | `tests/` | Tests for both parts, the notebooks and the figures in the findings |
 | `man_utd/` | Findings, season table, saved charts and ignored provider-data caches |
 
@@ -70,6 +70,7 @@ flowchart LR
 | [Season forecast](notebooks/man_utd/season_forecast.ipynb) | Final-place and relegation simulations, required points and wins, what-if scenarios and backtests |
 | [Match predictor](notebooks/man_utd/match_predictor.ipynb) | Next-match probabilities, and a walk-forward comparison with bookmaker prices |
 | [Player recruitment](notebooks/man_utd/player_recruitment.ipynb) | Position scores, shortlist filters, score validation, and the limits of estimating transfer and team impact |
+| [Attackers abroad](notebooks/man_utd/attackers_abroad.ipynb) | Attackers from five leagues, with numbers adjusted for a move to England and tested on past transfers |
 
 Open them in VS Code, or start Jupyter Lab from the project root:
 
@@ -167,6 +168,7 @@ Expected goals (xG) measure the quality of chances. United's larger gap to the t
 - Season results cover 1992-93 through 2025-26. Match-level shots, shots on target and half-time scores begin in 2000-01; bookmaker odds are available from 2002-03.
 - The current-season results come from [open-matchday](https://github.com/oladeeayo/open-matchday). Completed match data comes from [football-data.co.uk](https://www.football-data.co.uk/).
 - Understat xG and player minutes, via the [xgtables archive](https://www.xgtables.io/understat-data/), cover completed seasons from 2017-18 through 2025-26. xG is provider-model dependent and is not comparable to the earlier shot-only history.
+- Defensive player statistics cover the Premier League only, from 2025-26. The other four leagues have attacking numbers up to 2025-26, so defenders abroad are not rated.
 - Transfer fees are from a Transfermarkt-derived public file and stop at 2022-23, so United's more recent recruitment is not covered. Fees are incomplete nominal euro estimates; loans are excluded and totals are not adjusted for inflation.
 - Injury histories are incomplete and reported days are lower-bound indicators. Dated overlapping spells for the same player are counted once. Reported missed-match totals can include other competitions and are not deduplicated to Premier League matches.
 - The opponent top-six comparison is retrospective, based on final season positions. The shot-share bootstrap resamples seasons, not clubs. These analyses describe associations and benchmarks; they do not establish causes.

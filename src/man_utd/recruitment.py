@@ -121,6 +121,16 @@ def match_profiles(players: pd.DataFrame, profiles: pd.DataFrame) -> pd.Series:
     return pd.Series(found, name="player_id", dtype="Int64")
 
 
+def injury_days(player_ids: pd.Series, injuries: pd.DataFrame, date: pd.Timestamp) -> pd.Series:
+    """Reported days injured in the two years before `date`: 0 when a known player has no
+    record, missing when the player is unknown."""
+    start = pd.to_datetime(injuries.from_date, errors="coerce")
+    recent = (injuries[(start > date - pd.Timedelta(days=730)) & (start <= date)]
+              .sort_values("days_missed").drop_duplicates(["player_id", "from_date"], keep="last"))
+    days = player_ids.map(recent.groupby("player_id").days_missed.sum()).astype(float)
+    return days.where(player_ids.isna(), days.fillna(0))
+
+
 def add_background(players: pd.DataFrame, profiles: pd.DataFrame, values: pd.DataFrame,
                    injuries: pd.DataFrame, snapshot: str) -> pd.DataFrame:
     """Add position, age, latest market value (EUR m) and days injured in the last two years."""
@@ -131,13 +141,7 @@ def add_background(players: pd.DataFrame, profiles: pd.DataFrame, values: pd.Dat
     out["age"] = (date - pd.to_datetime(out.birth_date)).dt.days / 365.25
     values = values[pd.to_datetime(values.date_unix) <= date].sort_values("date_unix")
     out["value_eur_m"] = out.player_id.map(values.groupby("player_id").value.last()) / 1e6
-    start = pd.to_datetime(injuries.from_date, errors="coerce")
-    recent = (injuries[(start > date - pd.Timedelta(days=730)) & (start <= date)]
-              .sort_values("days_missed").drop_duplicates(["player_id", "from_date"], keep="last"))
-    days = recent.groupby("player_id").days_missed.sum()
-    out["days_injured_2y"] = out.player_id.map(days).astype(float)
-    out.loc[out.player_id.notna(), "days_injured_2y"] = \
-        out.loc[out.player_id.notna(), "days_injured_2y"].fillna(0)
+    out["days_injured_2y"] = injury_days(out.player_id, injuries, date)
     return out
 
 
