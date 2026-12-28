@@ -255,6 +255,9 @@ def test_build_inputs_writes_checked_files(monkeypatch, tmp_path):
 @pytest.mark.parametrize("name, key", [
     ("Jurriën Timber (420243)", "jurrien timber"), ("Jurriën Timber #11707", "jurrien timber"),
     ("Chido Obi-Martin", "chido obi martin"), ("N'Golo Kanté", "ngolo kante"),
+    # Regression: letters that aren't accented a-z were deleted, so spellings didn't match.
+    ("Ferdi Kadıoğlu (369316)", "ferdi kadioglu"), ("Łukasz Fabiański", "lukasz fabianski"),
+    ("Martin Ødegaard", "martin odegaard"), ("Kjær", "kjaer"), ("Groß", "gross"),
 ])
 def test_player_keys_ignore_accents_punctuation_and_ids(name, key):
     assert pe.player_key(name) == key
@@ -343,9 +346,9 @@ def test_injury_figures_in_findings_match_the_real_data():
     top_four = days[days.position <= 4].groupby("season").reported_days_missed.mean()
 
     assert united.to_dict() == {2017: 1205, 2018: 1567, 2019: 1903, 2020: 1252, 2021: 889,
-                                2022: 1082, 2023: 1913, 2024: 1554, 2025: 1029}
+                                2022: 1082, 2023: 1913, 2024: 1611, 2025: 1029}
     assert (united > median).all() and (united > top_four).all()
-    assert united.sum() == 12394 and round(top_four.sum(), -2) == 9600
+    assert united.sum() == 12451 and round(top_four.sum(), -2) == 9700
 
     club_seasons = days.merge(tables[["season", "team", "ppg"]], on=["season", "team"])
     club_seasons["days_per_500"] = (
@@ -356,8 +359,8 @@ def test_injury_figures_in_findings_match_the_real_data():
     line = ma.fit_line(club_seasons.days_per_500, club_seasons.ppg_vs_league)
     low, high = ma.bootstrap_slope_by_season(
         club_seasons, "days_per_500", target="ppg_vs_league")
-    assert round(line["slope"] * 38, 2) == -1.87
-    assert (round(low * 38, 2), round(high * 38, 2)) == (-3.65, 0.63)
+    assert round(line["slope"] * 38, 2) == -1.74
+    assert (round(low * 38, 2), round(high * 38, 2)) == (-3.47, 0.79)
 
 
 def test_xg_figures_in_findings_match_the_real_data():

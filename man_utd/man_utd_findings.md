@@ -84,18 +84,18 @@ The enrichment step builds a reported injury history for every Premier League cl
 | 2017-18 | 1,205 | 868 | 998 | 5 | 2nd |
 | 2018-19 | 1,567 | 1,151 | 1,245 | 5 | 6th |
 | 2019-20 | 1,903 | 1,222 | 1,292 | 2 | 3rd |
-| 2020-21 | 1,252 | 971 | 1,020 | 5 | 2nd |
+| 2020-21 | 1,252 | 973 | 1,020 | 5 | 2nd |
 | 2021-22 | 889 | 859 | 826 | 10 | 6th |
-| 2022-23 | 1,082 | 941 | 948 | 8 | 3rd |
-| 2023-24 | 1,913 | 1,387 | 1,145 | 5 | 8th |
-| 2024-25 | 1,554 | 1,321 | 1,211 | 6 | 15th |
-| 2025-26 | 1,029 | 1,002 | 955 | 8 | 3rd |
+| 2022-23 | 1,082 | 941 | 951 | 8 | 3rd |
+| 2023-24 | 1,913 | 1,387 | 1,150 | 5 | 8th |
+| 2024-25 | 1,611 | 1,321 | 1,226 | 7 | 15th |
+| 2025-26 | 1,029 | 1,007 | 989 | 9 | 3rd |
 
 What it shows:
 
-- **United had more distinct reported injury days than both the league median and top-four average in all nine seasons.** Over the nine seasons that is 12,394 days, against about 9,640 for a typical top-four side, or roughly 306 extra days a season. Overlapping dated spells for the same player are counted once; raw spell-duration sums are retained separately. The margin was small in 2021-22 and 2025-26.
+- **United had more distinct reported injury days than both the league median and top-four average in all nine seasons.** Over the nine seasons that is 12,451 days, against about 9,700 for a typical top-four side, or roughly 306 extra days a season. Overlapping dated spells for the same player are counted once; raw spell-duration sums are retained separately. The margin was small in 2021-22 and 2025-26.
 - **The worst seasons were 2019-20 and 2023-24, at about 1,900 days each.** One spell inflates 2019-20: Phil Jones's 455-day knee injury began in June 2020 and is counted entirely in that season. Without it United would still have been above the median and the top-four average. In 2023-24 the losses were spread across many players (Gore, Shaw, Mount, Martínez and others), and in 2024-25 Lisandro Martínez's 292-day cruciate ligament injury was the largest single spell.
-- **Across the league, distinct reported injury days have a weak, uncertain association with points.** Comparing each club with that season's average, 500 more reported days is associated with about 1.9 fewer points per 38 games. A season-cluster bootstrap gives a 95% interval from about 3.7 fewer to 0.6 more, which includes zero. At United's roughly 300-day excess, the fitted line corresponds to about one fewer point per 38 games, but this is not a causal estimate and the uncertainty is wide. It cannot explain the 16-point-per-38-match era gap.
+- **Across the league, distinct reported injury days have a weak, uncertain association with points.** Comparing each club with that season's average, 500 more reported days is associated with about 1.7 fewer points per 38 games. A season-cluster bootstrap gives a 95% interval from about 3.5 fewer to 0.8 more, which includes zero. At United's roughly 300-day excess, the fitted line corresponds to about one fewer point per 38 games, but this is not a causal estimate and the uncertainty is wide. It cannot explain the 16-point-per-38-match era gap.
 
 So injuries are a real and repeated burden for United, but this data does not make them a main cause of the decline. Three cautions apply. The totals cover recorded spells, not players who played while unfit. Transfermarkt may record high-profile clubs more completely, which would exaggerate United's excess. And days missed do not say how important the injured player was: a first-choice centre-back missing a month matters more than a reserve missing a season.
 

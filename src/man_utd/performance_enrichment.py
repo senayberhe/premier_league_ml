@@ -308,10 +308,16 @@ def transfers_from_ewenme(raw: pd.DataFrame) -> pd.DataFrame:
                          "window": permanent.transfer_period}).reset_index(drop=True)
 
 
+# Letters that are not an accented a-z, so removing accents would delete them.
+PLAIN_LETTERS = str.maketrans({"ı": "i", "ł": "l", "Ł": "L", "ø": "o", "Ø": "O", "đ": "d", "Đ": "D",
+                               "ð": "d", "Ð": "D", "þ": "th", "Þ": "Th", "æ": "ae", "Æ": "Ae",
+                               "œ": "oe", "Œ": "Oe", "ß": "ss"})
+
+
 def player_key(name: str) -> str:
     """A spelling-insensitive player name: no accents, punctuation, case, or Transfermarkt's
     "(12345)" id suffix, and no " #12345" Understat id suffix."""
-    name = re.sub(r"\s*(\(\d+\)|#\d+)$", "", str(name))
+    name = re.sub(r"\s*(\(\d+\)|#\d+)$", "", str(name)).translate(PLAIN_LETTERS)
     name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().lower()
     return re.sub(r"[^a-z ]", "", name.replace("-", " ")).strip()
 
