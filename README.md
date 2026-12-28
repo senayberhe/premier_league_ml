@@ -57,7 +57,7 @@ flowchart LR
 | --- | --- |
 | `src/league_forecast/` | League models, simulation and synthetic demo |
 | `src/man_utd/` | Reusable United analysis and forecast code |
-| `notebooks/` | The lesson and the three United notebooks |
+| `notebooks/` | The lesson and the four United notebooks |
 | `tests/` | Tests for both parts, the notebooks and the figures in the findings |
 | `man_utd/` | Findings, season table, saved charts and ignored provider-data caches |
 
@@ -69,6 +69,7 @@ flowchart LR
 | [Deep dive](notebooks/man_utd/deep_dive.ipynb) | Match statistics since 2000-01, shot-share robustness checks, and optional xG, player-minute, transfer and injury analyses |
 | [Season forecast](notebooks/man_utd/season_forecast.ipynb) | Final-place and relegation simulations, required points and wins, what-if scenarios and backtests |
 | [Match predictor](notebooks/man_utd/match_predictor.ipynb) | Next-match probabilities, and a walk-forward comparison with bookmaker prices |
+| [Player recruitment](notebooks/man_utd/player_recruitment.ipynb) | Position scores, shortlist filters, score validation, and the limits of estimating transfer and team impact |
 
 Open them in VS Code, or start Jupyter Lab from the project root:
 
