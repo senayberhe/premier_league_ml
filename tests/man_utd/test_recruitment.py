@@ -118,6 +118,41 @@ def test_compare_club_weights_players_by_minutes():
     assert "position" in table.reset_index().columns
 
 
+def needs_squad():
+    """United: a fit striker, an injured one and one who hardly plays; one weak winger."""
+    rows = [("Man Utd", "Striker", 60, 900, "a"), ("Man Utd", "Striker", np.nan, 0, "i"),
+            ("Man Utd", "Striker", 50, 100, "a"), ("Man Utd", "Winger", 30, 900, "a"),
+            ("Arsenal", "Striker", 70, 900, "a"), ("Arsenal", "Winger", 70, 900, "a")]
+    return pd.DataFrame(rows, columns=["club", "position", "score", "minutes", "status"])
+
+
+def test_squad_needs_counts_injured_players_as_part_of_the_squad():
+    table = rc.squad_needs(needs_squad(), ["Arsenal"])
+    assert table.united_players["Striker"] == 2 and table.depth_priority["Striker"] == 0
+    now = rc.squad_needs(needs_squad(), ["Arsenal"], count_injured=False)
+    assert now.united_players["Striker"] == 1 and now.depth_priority["Striker"] == 25
+
+
+def test_squad_needs_quality_matters_as_much_as_depth():
+    # Regression: gaps were divided by 100, so real ones (under 20) hardly moved the ranking.
+    table = rc.squad_needs(needs_squad(), ["Arsenal", "Man Utd"])   # United are not their own peer
+    assert table.quality_gap["Winger"] == 40 and table.quality_priority["Winger"] == 50
+    assert 0 < table.quality_priority["Striker"] < 50
+    assert table.index[0] == "Winger" and table.priority["Winger"] == 75
+
+
+def test_squad_needs_without_any_gap_or_scores():
+    players = needs_squad().assign(score=50.0)
+    assert (rc.squad_needs(players, ["Arsenal"]).quality_priority == 0).all()
+    empty = rc.squad_needs(needs_squad().assign(score=np.nan), ["Arsenal"])
+    assert (empty.quality_priority == 0).all() and empty.depth_priority["Centre-back"] == 50
+
+
+def test_squad_needs_rejects_impossible_settings():
+    with pytest.raises(ValueError, match="target_depth"):
+        rc.squad_needs(needs_squad(), ["Arsenal"], target_depth=0)
+
+
 def test_attacker_backtest_only_uses_the_following_season():
     seasons = pd.DataFrame([{"season": s, "player_id": p, "actual": a, "expected": e}
                             for s, p, a, e in [(2020, 1, .1, .3), (2020, 2, .2, .2), (2020, 3, .3, .1),

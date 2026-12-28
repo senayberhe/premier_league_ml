@@ -211,6 +211,41 @@ def compare_club(players: pd.DataFrame, clubs, club: str = UNITED) -> pd.DataFra
     return out.reindex(WEIGHTS.index).rename_axis("position")
 
 
+def squad_needs(players: pd.DataFrame, clubs, club: str = UNITED, target_depth: int = 2,
+                min_minutes: float = 450, count_injured: bool = True) -> pd.DataFrame:
+    """Rank positions by a transparent squad-gap heuristic, highest priority first.
+
+    Depth: up to 50 points for having fewer than `target_depth` players with `min_minutes` this
+    season. An injured or doubtful player also counts, because he will be back; use
+    count_injured=False to plan for the next few weeks instead.
+    Quality: up to 50 points for trailing `clubs` on the minutes-weighted score. The position
+    furthest behind gets all 50, so these points rank United's gaps against each other and don't
+    say how large they are: read `quality_gap` for that.
+    This is a planning aid, not a fitted forecast.
+    """
+    if target_depth < 1 or min_minutes < 0:
+        raise ValueError("target_depth must be positive and min_minutes non-negative")
+    counted = players.minutes >= min_minutes
+    if count_injured:
+        counted |= players.status.isin(["i", "d"])
+    depth = (players[(players.club == club) & counted].groupby("position").size()
+             .reindex(WEIGHTS.index, fill_value=0))
+    average = compare_club(players, [name for name in clubs if name != club], club)
+    # A missing score is not evidence of a quality deficit; depth still contributes.
+    quality_gap = (-average.gap).clip(lower=0).fillna(0)
+    result = pd.DataFrame({
+        "united_players": depth,
+        "target_depth": target_depth,
+        "united_score": average.united,
+        "peer_score": average.others,
+        "quality_gap": quality_gap,
+        "depth_priority": 50 * (target_depth - depth).clip(lower=0) / target_depth,
+        "quality_priority": 50 * quality_gap / (quality_gap.max() or 1),
+    })
+    result["priority"] = result.depth_priority + result.quality_priority
+    return result.sort_values("priority", ascending=False).rename_axis("position")
+
+
 def shortlist(players: pd.DataFrame, max_age: float = 27, max_value: float = 80,
               min_minutes_now: float = 450, exclude=BIG_SIX, settled_before: str = "2026-06-01",
               min_score: float = 60, per_position: int = 5) -> pd.DataFrame:
