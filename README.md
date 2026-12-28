@@ -165,7 +165,7 @@ The image includes code and locked packages, not provider data. To keep notebook
 
 ## CI/CD
 
-GitHub Actions runs tests and builds the Docker image on pushes. The image is published from `main`. A twice-weekly job (Mondays and Thursdays) downloads the live data, builds the United enrichment files, runs the United notebooks and checks the source-backed figures. The workflows are in `.github/workflows/`.
+GitHub Actions runs tests, then builds and tests the Docker image on pushes. The image is not published. A twice-weekly job (Mondays and Thursdays) downloads the live data, builds the United enrichment files, runs the United notebooks and checks the source-backed figures. The workflows are in `.github/workflows/`.
 
 ## Data use
 
