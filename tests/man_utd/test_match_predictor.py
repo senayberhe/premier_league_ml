@@ -1,4 +1,3 @@
-import os
 from pathlib import Path
 
 import numpy as np
@@ -122,20 +121,14 @@ def test_with_result_adds_one_game_and_refuses_duplicates():
         mp.with_result(more, 2022, "2022-08-01", "A", "B", 0, 0)
 
 
-def skip_without_live_data(reason):
-    """Skip a real-data check, unless REQUIRE_LIVE_DATA is set (as in the live-data CI job)."""
-    if os.environ.get("REQUIRE_LIVE_DATA"):
-        pytest.fail(reason)
-    pytest.skip(reason)
-
-
 def test_match_figures_in_findings_match_the_real_data():
     """The next-game and season-so-far numbers quoted in the findings and the notebook, rebuilt
     from the saved 22 December download. (The 11-season bookmaker comparison takes about a
-    minute, so only its latest season is rebuilt here.)"""
+    minute, so only its latest season is rebuilt here.) A later download can't recreate that
+    snapshot, so without it this always skips, even in the live-data CI job."""
     saved = [CACHE / "forecast" / f"{kind}_2026-12-22.csv" for kind in ("results", "fixtures")]
     if not all(path.exists() for path in saved):
-        skip_without_live_data("No saved forecast data: run notebooks/man_utd/season_forecast.ipynb first.")
+        pytest.skip("the 22 December 2026 forecast snapshot is not saved here")
     import match_analysis as ma
     results, fixtures = (pd.read_csv(path, parse_dates=["date"]) for path in saved)
     teams, played, future = plp.prepare_schedule(results, fixtures, pd.Timestamp("2026-12-22"), 2026)
@@ -157,3 +150,12 @@ def test_match_figures_in_findings_match_the_real_data():
     united = scored[(scored.home == "Man Utd") | (scored.away == "Man Utd")]
     row = mp.compare_with_bookmaker(united).iloc[0]
     assert (round(row.model_log_loss, 3), round(row.bookmaker_log_loss, 3)) == (1.128, 1.080)
+
+
+def test_findings_check_skips_without_the_snapshot_even_in_ci(monkeypatch, tmp_path):
+    # Regression: the notebooks now save yesterday's data, so the live-data job never has the
+    # 22 December files and used to fail here.
+    monkeypatch.setitem(globals(), "CACHE", tmp_path)
+    monkeypatch.setenv("REQUIRE_LIVE_DATA", "1")
+    with pytest.raises(pytest.skip.Exception, match="snapshot"):
+        test_match_figures_in_findings_match_the_real_data()

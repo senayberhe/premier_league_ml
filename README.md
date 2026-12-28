@@ -133,7 +133,7 @@ Run all tests offline:
 uv run pytest -q
 ```
 
-The United tests check the findings against the season and enrichment data when those files are available. If the files have not been built and a source is offline, the corresponding live-data checks skip; the twice-weekly live-data CI job requires the data and fails if source-backed numbers no longer match.
+The United tests check the findings against the season and enrichment data when those files are available. If the files have not been built and a source is offline, the corresponding live-data checks skip; the twice-weekly live-data CI job requires the data and fails if source-backed numbers no longer match. The 22 December forecast figures are checked only where that day's saved download exists, because later downloads include newer results; CI skips them.
 
 ## Docker
 

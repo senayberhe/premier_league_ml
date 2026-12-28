@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      REQUIRE_LIVE_DATA: "1" # missing data fails the findings checks instead of skipping them
+      REQUIRE_LIVE_DATA: "1" # missing data fails the xG and injury checks; the 22 December forecast checks still skip
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
