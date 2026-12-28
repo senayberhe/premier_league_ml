@@ -57,7 +57,7 @@ flowchart LR
 | --- | --- |
 | `src/league_forecast/` | League models, simulation and synthetic demo |
 | `src/man_utd/` | Reusable United analysis and forecast code |
-| `notebooks/` | The lesson and the six United notebooks |
+| `notebooks/` | The lesson and the seven United notebooks |
 | `tests/` | Tests for both parts, the notebooks and the figures in the findings |
 | `man_utd/` | Findings, season table, saved charts and ignored provider-data caches |
 
@@ -72,6 +72,7 @@ flowchart LR
 | [Player recruitment](notebooks/man_utd/player_recruitment.ipynb) | Position scores, shortlist filters, score validation, and the limits of estimating transfer and team impact |
 | [Attackers abroad](notebooks/man_utd/attackers_abroad.ipynb) | Attackers from five leagues, with numbers adjusted for a move to England and tested on past transfers |
 | [Defenders abroad](notebooks/man_utd/defenders_abroad.ipynb) | Defenders and defensive midfielders from five leagues, scored on statistics tested on players who changed club |
+| [Who to sell](notebooks/man_utd/who_to_sell.ipynb) | Keep-or-sell rules for United's squad, how easily each verdict flips, and possible replacements |
 
 Open them in VS Code, or start Jupyter Lab from the project root:
 
