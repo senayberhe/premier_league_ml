@@ -5,7 +5,8 @@ from pathlib import Path
 
 import pytest
 
-NOTEBOOKS = sorted((Path(__file__).resolve().parent.parent).glob("*.ipynb"))
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+NOTEBOOKS = sorted((PROJECT_ROOT / "notebooks").rglob("*.ipynb"))
 
 
 @pytest.mark.parametrize("path", NOTEBOOKS, ids=lambda p: p.name)
@@ -22,6 +23,6 @@ def test_notebook_cells_are_not_duplicated(path):
 
 
 def test_season_forecast_notebook_computes_the_forecast():
-    path = Path(__file__).resolve().parent.parent / "man_utd_season_forecast.ipynb"
+    path = PROJECT_ROOT / "notebooks" / "man_utd" / "season_forecast.ipynb"
     sources = ["".join(c["source"]) for c in json.loads(path.read_text())["cells"]]
     assert any(s.startswith("forecast = plp.forecast_remaining") for s in sources)

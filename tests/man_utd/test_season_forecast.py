@@ -102,13 +102,13 @@ def test_forecast_figures_in_findings_match_the_real_data():
     from pathlib import Path
     import match_analysis as ma
     import performance_enrichment as pe
-    sys.path.insert(0, str(ma.ROOT.parent / "league_forecast"))
+    sys.path.insert(0, str(ma.ROOT.parent / "src" / "league_forecast"))
     import premier_league_predictor as plp
 
     cache = ma.ROOT / "data" / "cache" / "forecast"
     paths = cache / "results_2026-12-22.csv", cache / "fixtures_2026-12-22.csv"
     if not all(path.exists() for path in paths):
-        skip_without_live_data("run man_utd_season_forecast.ipynb first to save its data")
+        skip_without_live_data("run notebooks/man_utd/season_forecast.ipynb first to save its data")
     results, fixtures = (pd.read_csv(path, parse_dates=["date"]) for path in paths)
 
     cutoff = pd.Timestamp("2026-12-22")

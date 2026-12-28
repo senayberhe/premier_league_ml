@@ -4,7 +4,7 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import pandas as pd
 
-ROOT = Path(__file__).resolve().parent.parent  # the man_utd folder
+ROOT = Path(__file__).resolve().parents[2] / "man_utd"
 DATA = ROOT / "data" / "man_utd_premier_league_seasons.csv"
 OUTPUT = ROOT / "images" / "man_utd_trends.png"
 

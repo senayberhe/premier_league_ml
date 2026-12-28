@@ -1,6 +1,6 @@
 """Fully offline 20-team demonstration. These are fictional clubs and generated scores.
 
-Run from the project folder: python league_forecast/synthetic_demo.py
+Run from the project folder: python src/league_forecast/synthetic_demo.py
 """
 from __future__ import annotations
 

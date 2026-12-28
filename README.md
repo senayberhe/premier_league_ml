@@ -9,12 +9,24 @@ The league forecast uses results only. The United analysis also includes shots, 
 
 ## Repository map
 
-| Path | Contents |
-| --- | --- |
-| `league_forecast/` | Forecasting code, synthetic offline demo, lesson notebook and tests. |
-| `man_utd/` | United findings, three notebooks, analysis code, tests, charts and season data. |
-| `Dockerfile` | Reproducible image for tests, forecasts and notebooks. |
-| `.github/workflows/` | Continuous integration, image publishing and twice-weekly live-data checks. |
+```text
+src/
+  league_forecast/   League models, simulation and synthetic demo
+  man_utd/           Reusable United analysis and forecast code
+tests/
+  league_forecast/   Forecast model tests
+  man_utd/           United analysis tests
+notebooks/
+  league_forecast/   Offline ML lesson
+  man_utd/           Deep dive, season forecast and next-match notebooks
+man_utd/
+  data/              Season table and ignored provider-data caches
+  images/            Saved chart exports
+  man_utd_findings.md
+```
+
+The notebooks explain and visualize the work. The Python modules in `src/` hold the reusable
+logic; `tests/` checks that logic separately.
 
 ## Setup and quick start
 
@@ -23,7 +35,7 @@ Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then run:
 ```bash
 uv sync
 uv run pytest -q
-uv run python league_forecast/synthetic_demo.py
+uv run python src/league_forecast/synthetic_demo.py
 ```
 
 The demo uses fictional teams and scores. Its probabilities are not Premier League predictions. The first run of the real-data commands needs internet access to download public provider files.
@@ -33,7 +45,7 @@ The demo uses fictional teams and scores. Its probabilities are not Premier Leag
 ### Run the real forecast
 
 ```bash
-uv run python league_forecast/premier_league_predictor.py \
+uv run python src/league_forecast/premier_league_predictor.py \
   --as-of YYYY-MM-DD --simulations 10000 --output champion_probabilities.csv
 ```
 
@@ -61,35 +73,39 @@ The hierarchical model is the default because it scored best overall in the roll
 
 These scores are backtest results, not guarantees. The title sample is only five champions, so title scores are noisy. Simulations reduce sampling noise but do not remove model or data uncertainty. The model does not know injuries, lineups, manager changes, cup and European matches, weather or betting odds. Results and fixtures come from public feeds that can contain spelling or scheduling differences, so check an important forecast against an official source.
 
-The fully offline lesson is [`league_forecast/Premier_League_ML_Lesson.ipynb`](league_forecast/Premier_League_ML_Lesson.ipynb). It uses the synthetic demo data.
+The fully offline lesson is [`notebooks/league_forecast/ml_lesson.ipynb`](notebooks/league_forecast/ml_lesson.ipynb). It uses the synthetic demo data.
 
 ## Manchester United analysis
 
 ### Files and commands
 
 - [Findings](man_utd/man_utd_findings.md): the historical record, xG and injury analysis, current-season forecast and limitations.
-- [Deep dive notebook](man_utd/man_utd_deep_dive.ipynb): match statistics since 2000-01, shot-share robustness checks and optional xG, player-minute, transfer and injury analyses.
-- [Season forecast notebook](man_utd/man_utd_season_forecast.ipynb): final-place and relegation simulations, required points and wins, what-if scenarios and backtests.
-- [Next-match notebook](man_utd/man_utd_match_predictor.ipynb): United's match probabilities and comparison with bookmaker prices. In its backtest on 4,180 past matches, Bet365 was slightly better than this results-only model (log loss 0.960 vs. 0.973).
-- `analysis/`: scripts for the season record, match statistics, data enrichment, forecasts and match predictions.
-- `tests/`: offline tests; `images/`: saved notebook charts.
+- [Deep dive notebook](notebooks/man_utd/deep_dive.ipynb): match statistics since 2000-01, shot-share robustness checks and optional xG, player-minute, transfer and injury analyses.
+- [Season forecast notebook](notebooks/man_utd/season_forecast.ipynb): final-place and relegation simulations, required points and wins, what-if scenarios and backtests.
+- [Next-match notebook](notebooks/man_utd/match_predictor.ipynb): United's match probabilities and comparison with bookmaker prices. In its backtest on 4,180 past matches, Bet365 was slightly better than this results-only model (log loss 0.960 vs. 0.973).
 
 Run the season-record analysis:
 
 ```bash
-uv run python man_utd/analysis/man_utd_analysis.py
+uv run python src/man_utd/man_utd_analysis.py
 ```
 
 Build the optional public enrichment files:
 
 ```bash
-uv run python man_utd/analysis/performance_enrichment.py
+uv run python src/man_utd/performance_enrichment.py
 ```
 
-To refresh the notebooks, open them in VS Code or Jupyter and choose **Run All**. From the project folder, for example:
+Open the notebooks in VS Code or Jupyter, or start Jupyter Lab from the project root:
 
 ```bash
-uv run jupyter nbconvert --to notebook --execute --inplace man_utd/man_utd_season_forecast.ipynb
+uv run jupyter lab notebooks
+```
+
+To execute the season forecast from a terminal and save its updated outputs:
+
+```bash
+uv run jupyter nbconvert --to notebook --execute --inplace notebooks/man_utd/season_forecast.ipynb
 ```
 
 ### Current season forecast
@@ -133,7 +149,7 @@ To save a real forecast CSV on the host:
 ```bash
 mkdir -p output
 docker run --rm -v "$PWD/output:/app/output" premier-league-ml \
-  python league_forecast/premier_league_predictor.py --output output/champion_probabilities.csv
+  python src/league_forecast/premier_league_predictor.py --output output/champion_probabilities.csv
 ```
 
 For Jupyter, mount volumes for downloaded United data so it persists between containers:

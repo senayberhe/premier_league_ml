@@ -101,7 +101,7 @@ So injuries are a real and repeated burden for United, but this data does not ma
 
 ## Where United will finish in 2026-27: the forecast
 
-The notebook [`man_utd_season_forecast.ipynb`](man_utd_season_forecast.ipynb) predicts the end of the current season from results up to 22 December 2026, when United were 20th with 11 points from 16 matches. It learns every club's attack and defence strength from Premier League results since 2010-11 (the hierarchical model, the best in the [model comparison in the repository README](../README.md#model-comparison-and-limits)), then plays the 22 remaining matchweeks 10,000 times.
+The notebook [`season_forecast.ipynb`](../notebooks/man_utd/season_forecast.ipynb) predicts the end of the current season from results up to 22 December 2026, when United were 20th with 11 points from 16 matches. It learns every club's attack and defence strength from Premier League results since 2010-11 (the hierarchical model, the best in the [model comparison in the repository README](../README.md#model-comparison-and-limits)), then plays the 22 remaining matchweeks 10,000 times.
 
 | Outcome | Forecast |
 | --- | ---: |
@@ -124,7 +124,7 @@ Cautions: the model sees only results. It cannot see injuries, a change of manag
 
 ## Predicting single games, and the bookmaker check
 
-The notebook [`man_utd_match_predictor.ipynb`](man_utd_match_predictor.ipynb) uses the same model to predict one game at a time. To test it the way it would be used, it refits the model before every matchday from 2015-16 to now on only the results known that morning ("walk-forward" testing).
+The notebook [`match_predictor.ipynb`](../notebooks/man_utd/match_predictor.ipynb) uses the same model to predict one game at a time. To test it the way it would be used, it refits the model before every matchday from 2015-16 to now on only the results known that morning ("walk-forward" testing).
 
 - **The next game.** As of 22 December, United v Nott'm Forest on 27 December: win 46%, draw 25%, loss 30%. The most likely scores are 1-1 (12%) and 1-0 (9%); no single score is likely, which is normal in football.
 - **One result changes little.** Adding a win, draw or loss against Forest moves United's chance of beating Sunderland three days later by less than one percentage point, because the model weighs 15 seasons of results and expects strength to carry over.
@@ -140,7 +140,7 @@ For 2026-27, the forecast as of 22 December puts United in a relegation fight: m
 
 ## What to add next
 
-The companion notebook [`man_utd_deep_dive.ipynb`](man_utd_deep_dive.ipynb) includes match-level shot data since 2000-01, manager spells, home/away splits, half-time states, bookmaker expectations, and a post-2013 shot-share robustness check with season-cluster uncertainty and a later-season holdout. Its enrichment section (section 16) builds xG, player minutes, transfers and injuries from public sources. The xG and injury results are summarised above; the squad-continuity and transfer results are shown in the notebook. The season forecast is summarised above and comes from [`man_utd_season_forecast.ipynb`](man_utd_season_forecast.ipynb); the single-game predictions and bookmaker check come from [`man_utd_match_predictor.ipynb`](man_utd_match_predictor.ipynb).
+The companion notebook [`deep_dive.ipynb`](../notebooks/man_utd/deep_dive.ipynb) includes match-level shot data since 2000-01, manager spells, home/away splits, half-time states, bookmaker expectations, and a post-2013 shot-share robustness check with season-cluster uncertainty and a later-season holdout. Its enrichment section (section 16) builds xG, player minutes, transfers and injuries from public sources. The xG and injury results are summarised above; the squad-continuity and transfer results are shown in the notebook. The season forecast is summarised above and comes from [`season_forecast.ipynb`](../notebooks/man_utd/season_forecast.ipynb); the single-game predictions and bookmaker check come from [`match_predictor.ipynb`](../notebooks/man_utd/match_predictor.ipynb).
 
 To narrow down causes, the next useful additions are:
 
@@ -162,4 +162,4 @@ These additions would help distinguish recruitment, tactical fit, injuries, chan
 - Injury records come from Transfermarkt injury histories published in [salimt/football-datasets](https://github.com/salimt/football-datasets), matched to clubs with player minutes from the [xgtables.io archive of Understat data](https://www.xgtables.io/understat-data/).
 - Leadership and player-registration accounting context comes from United's [2025 SEC annual filing](https://www.sec.gov/Archives/edgar/data/1549107/000110465925091251/manu-20250630x20f.htm) and [December 2025 interim filing](https://www.sec.gov/Archives/edgar/data/1549107/000110465926020486/manu-20251231xex99d1.htm).
 
-From the project folder, run `uv run python man_utd/analysis/man_utd_analysis.py` to print the era/season summaries and regenerate `images/man_utd_trends.png`. The CSV was cross-checked against the archive above on 2026-12-18 (all 34 seasons matched), and `tests/test_man_utd_analysis.py` checks that the era figures in this write-up still match the data.
+From the project folder, run `uv run python src/man_utd/man_utd_analysis.py` to print the era/season summaries and regenerate `images/man_utd_trends.png`. The CSV was cross-checked against the archive above on 2026-12-18 (all 34 seasons matched), and [`test_man_utd_analysis.py`](../tests/man_utd/test_man_utd_analysis.py) checks that the era figures in this write-up still match the data.

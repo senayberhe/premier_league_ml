@@ -9,7 +9,8 @@ import match_predictor as mp
 import premier_league_predictor as plp
 
 HIERARCHICAL = plp.ModelSettings(model="hierarchical")
-CACHE = Path(__file__).resolve().parent.parent / "data" / "cache"
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+CACHE = PROJECT_ROOT / "man_utd" / "data" / "cache"
 
 
 def league(seasons=(2020, 2021), clubs=("A", "B", "C", "D"), seed=0):
@@ -134,7 +135,7 @@ def test_match_figures_in_findings_match_the_real_data():
     minute, so only its latest season is rebuilt here.)"""
     saved = [CACHE / "forecast" / f"{kind}_2026-12-22.csv" for kind in ("results", "fixtures")]
     if not all(path.exists() for path in saved):
-        skip_without_live_data("No saved forecast data: run man_utd_season_forecast.ipynb first.")
+        skip_without_live_data("No saved forecast data: run notebooks/man_utd/season_forecast.ipynb first.")
     import match_analysis as ma
     results, fixtures = (pd.read_csv(path, parse_dates=["date"]) for path in saved)
     teams, played, future = plp.prepare_schedule(results, fixtures, pd.Timestamp("2026-12-22"), 2026)
